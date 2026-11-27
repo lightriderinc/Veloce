@@ -183,6 +183,12 @@
                   <tbody id="cbom-body"></tbody>
                 </table>
               </div>
+              <ul id="priority-legend" class="note-list">
+                <li><span class="priority p1">P1</span> Quantum-vulnerable public-key algorithm that protects confidentiality: key establishment, an encrypted connection, or a stored private key. Data recorded today can be decrypted later.</li>
+                <li><span class="priority p2">P2</span> Every other quantum-vulnerable public-key use: signatures, authentication, and algorithms the operating system kernel offers with no observed use.</li>
+                <li><span class="priority p3">P3</span> Review items: legacy algorithms (3DES, RC4, MD5), certificates found in scanned files, and key generation where the algorithm cannot be determined.</li>
+                <li>Assets without a priority are PQC-ready or context only. An asset seen in several places takes its highest priority.</li>
+              </ul>
             </article>
 
             <div class="content-grid top">
