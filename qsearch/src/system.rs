@@ -89,6 +89,7 @@ fn push(
         provenance: "directly observed".to_string(),
         confidence: "high".to_string(),
         last_observed: now(),
+        collector: "host".to_string(),
     });
 }
 

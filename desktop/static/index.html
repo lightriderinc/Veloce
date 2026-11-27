@@ -38,6 +38,9 @@
         <button class="nav-item" data-page="entropy">
           <span class="nav-icon" aria-hidden="true">∿</span>Entropy
         </button>
+        <button class="nav-item" data-page="kex">
+          <span class="nav-icon" aria-hidden="true">⇄</span>Key exchange
+        </button>
       </nav>
       <div class="sidebar-foot">
         <div id="platform-label">Loading platform…</div>
@@ -115,64 +118,180 @@
       </section>
 
       <section id="qsearch-page" class="page">
-        <div class="scan-hero">
+        <div id="license-locked" class="scan-hero">
           <div>
             <p class="eyebrow">Cryptographic discovery</p>
-            <h2>Find quantum-vulnerable cryptography</h2>
-            <p class="muted">Scan source code and certificates locally. No project content leaves this computer.</p>
+            <h2>Enable qSearch</h2>
+            <p id="license-message" class="muted">Enter a Lightrider API key to enable qSearch.</p>
           </div>
           <div class="scan-controls">
-            <label for="scan-path">Folder to scan</label>
+            <label for="api-key">Lightrider API key</label>
             <div class="path-row">
-              <input id="scan-path" type="text" placeholder="Choose a project folder" autocomplete="off" spellcheck="false">
-              <button id="choose-folder" class="secondary-button">Choose folder</button>
-              <button id="start-scan" class="primary-button">Start qSearch</button>
+              <input id="api-key" type="password" placeholder="lr_…" autocomplete="off" spellcheck="false">
+              <button id="activate-key" class="primary-button">Activate</button>
             </div>
+            <p class="field-note">The key is checked with the Lightrider EMS and stored on this computer for the current user. Discovery runs locally. No project content leaves this computer.</p>
           </div>
         </div>
 
-        <div id="scan-progress" class="progress-panel hidden" aria-live="polite">
-          <div class="spinner" aria-hidden="true"></div>
-          <div><strong>qSearch is scanning</strong><p id="scan-progress-text">Inspecting source and certificates…</p></div>
+        <div id="qsearch-active" class="hidden">
+          <div class="hero-card">
+            <div>
+              <p class="eyebrow">Cryptographic discovery</p>
+              <h2>Cryptography on this computer</h2>
+              <p id="discovery-status" class="muted">Starting automatic discovery…</p>
+            </div>
+            <div class="hero-actions">
+              <button id="open-report" class="secondary-button">Open report folder</button>
+              <button id="rescan" class="primary-button">Scan now</button>
+            </div>
+          </div>
+
+          <div class="license-bar">
+            <span id="license-state" class="flow-state">API key</span>
+            <span id="license-detail" class="license-detail"></span>
+            <button id="check-key" class="quiet-button inline">Check now</button>
+            <button id="remove-key" class="quiet-button inline">Remove key</button>
+          </div>
+
+          <article class="panel scope-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">Scope</p><h3>What every automatic run covers</h3></div>
+              <button id="choose-folder" class="secondary-button">Add folder</button>
+            </div>
+            <ul id="watch-folders" class="folder-list"></ul>
+          </article>
+
+          <div id="scan-progress" class="progress-panel hidden" aria-live="polite">
+            <div class="spinner" aria-hidden="true"></div>
+            <div><strong>qSearch is scanning</strong><p id="scan-progress-text">Inspecting this computer…</p></div>
+          </div>
+
+          <div id="scan-results" class="hidden">
+            <div class="metric-grid scan-metrics">
+              <article class="metric-card"><span class="metric-label">PQC readiness</span><strong id="readiness-value">—</strong><small id="readiness-detail">PQC-ready share of classified findings</small></article>
+              <article class="metric-card danger"><span class="metric-label">Quantum-vulnerable</span><strong id="vulnerable-count">0</strong><small id="vulnerable-detail">Findings to migrate</small></article>
+              <article class="metric-card danger"><span class="metric-label">Migrate first</span><strong id="p1-count">0</strong><small id="priority-detail">Priority 1 findings</small></article>
+              <article class="metric-card success"><span class="metric-label">PQC-ready</span><strong id="pqc-count">0</strong><small>Post-quantum usage detected</small></article>
+            </div>
+
+            <article class="panel findings-panel">
+              <div class="panel-heading"><div><p class="eyebrow">Cryptography bill of materials</p><h3>Cryptographic assets</h3></div><span id="cbom-note" class="tag"></span></div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Asset</th><th>Type</th><th>Status</th><th>Priority</th><th>Seen</th><th>Replace with</th></tr></thead>
+                  <tbody id="cbom-body"></tbody>
+                </table>
+              </div>
+            </article>
+
+            <div class="content-grid top">
+              <article class="panel">
+                <div class="panel-heading"><div><p class="eyebrow">Coverage</p><h3>Blind spots</h3></div><span id="blind-note" class="tag"></span></div>
+                <ul id="blind-spots" class="note-list"></ul>
+              </article>
+              <article class="panel report-files">
+                <div class="panel-heading"><div><p class="eyebrow">Output set</p><h3>Generated evidence</h3></div></div>
+                <ul id="report-files"></ul>
+              </article>
+            </div>
+
+            <div class="content-grid">
+              <article class="panel">
+                <div class="panel-heading"><div><p class="eyebrow">Top signals</p><h3>Algorithms by count</h3></div></div>
+                <div id="algorithm-chart" class="bar-chart"></div>
+              </article>
+              <article class="panel">
+                <div class="panel-heading"><div><p class="eyebrow">Veloce runtime</p><h3>Runtime records</h3></div><span id="runtime-note" class="tag"></span></div>
+                <ul id="runtime-records" class="note-list"></ul>
+              </article>
+            </div>
+
+            <article class="panel findings-panel">
+              <div class="panel-heading"><div><p class="eyebrow">Findings</p><h3>Observed cryptography</h3></div><span id="findings-note" class="tag"></span></div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Algorithm</th><th>Classification</th><th>Priority</th><th>Service</th><th>Asset</th></tr></thead>
+                  <tbody id="findings-body"></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="kex-page" class="page">
+        <div class="hero-card">
+          <div>
+            <p class="eyebrow">Post-quantum key exchange</p>
+            <h2>ML-KEM-768 key exchange</h2>
+            <p id="kex-message" class="muted">Two parties agree on a shared secret over an open channel. Every operation runs in the local Veloce agent.</p>
+          </div>
+          <div class="hero-actions">
+            <button id="run-kex" class="primary-button">Run key exchange</button>
+          </div>
         </div>
 
-        <div id="scan-results" class="hidden">
-          <div class="result-heading">
-            <div><p class="eyebrow">Latest report</p><h2>Discovery results</h2><p id="scan-location" class="muted"></p></div>
-            <button id="open-report" class="secondary-button">Open report folder</button>
-          </div>
-          <div class="metric-grid scan-metrics">
-            <article class="metric-card"><span class="metric-label">Files scanned</span><strong id="files-count">0</strong><small>Readable source and certificate files</small></article>
-            <article class="metric-card danger"><span class="metric-label">Quantum-vulnerable</span><strong id="vulnerable-count">0</strong><small>Prioritize migration planning</small></article>
-            <article class="metric-card"><span class="metric-label">High risk</span><strong id="high-count">0</strong><small>High-priority findings</small></article>
-            <article class="metric-card success"><span class="metric-label">PQC-ready</span><strong id="pqc-count">0</strong><small>Post-quantum usage detected</small></article>
-          </div>
-          <div class="content-grid">
-            <article class="panel">
-              <div class="panel-heading"><div><p class="eyebrow">Top signals</p><h3>Algorithms by count</h3></div></div>
-              <div id="algorithm-chart" class="bar-chart"></div>
-            </article>
-            <article class="panel report-files">
-              <div class="panel-heading"><div><p class="eyebrow">Output set</p><h3>Generated evidence</h3></div></div>
-              <ul>
-                <li><strong>findings.json / findings.csv</strong><span>Canonical and tabular findings</span></li>
-                <li><strong>cbom.cdx.json</strong><span>CycloneDX 1.6 CBOM</span></li>
-                <li><strong>executive-summary.txt</strong><span>Client-facing summary</span></li>
-                <li><strong>m2302-inventory.json</strong><span>OMB M-23-02 inventory</span></li>
-                <li><strong>workbook-*.csv</strong><span>Light Rider CBOM workbook rows</span></li>
-              </ul>
-            </article>
-          </div>
-          <article class="panel findings-panel">
-            <div class="panel-heading"><div><p class="eyebrow">Findings</p><h3>Observed cryptography</h3></div><span id="findings-note" class="tag"></span></div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Algorithm</th><th>Classification</th><th>Risk</th><th>Asset</th></tr></thead>
-                <tbody id="findings-body"></tbody>
-              </table>
+        <div class="kex-stage">
+          <article class="panel kex-party">
+            <div class="panel-heading"><div><p class="eyebrow">Party A</p><h3>Alice</h3></div><span id="kex-alice-state" class="flow-state">Waiting</span></div>
+            <dl id="kex-alice" class="record-list"></dl>
+          </article>
+          <div class="kex-wire" aria-label="Messages on the open channel">
+            <div id="kex-msg-pk" class="kex-message">
+              <strong>Public key</strong>
+              <span id="kex-msg-pk-detail">Alice to Bob</span>
+              <span class="kex-arrow" aria-hidden="true">→</span>
             </div>
+            <div id="kex-msg-ct" class="kex-message">
+              <strong>Ciphertext</strong>
+              <span id="kex-msg-ct-detail">Bob to Alice</span>
+              <span class="kex-arrow" aria-hidden="true">←</span>
+            </div>
+            <p class="field-note">Only these two messages cross the channel. The shared secret is never sent.</p>
+          </div>
+          <article class="panel kex-party">
+            <div class="panel-heading"><div><p class="eyebrow">Party B</p><h3>Bob</h3></div><span id="kex-bob-state" class="flow-state">Waiting</span></div>
+            <dl id="kex-bob" class="record-list"></dl>
           </article>
         </div>
+
+        <div class="metric-grid">
+          <article class="metric-card">
+            <span class="metric-label">Shared secret</span>
+            <strong id="kex-result">—</strong>
+            <small id="kex-result-detail">Both sides derive the same 32 bytes</small>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">Tamper check</span>
+            <strong id="kex-tamper">—</strong>
+            <small id="kex-tamper-detail">One ciphertext bit flipped</small>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">Time</span>
+            <strong id="kex-time">—</strong>
+            <small>Key generation, encapsulation, decapsulation</small>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">Randomness</span>
+            <strong id="kex-entropy">—</strong>
+            <small id="kex-entropy-detail">From the FIPS random generator</small>
+          </article>
+        </div>
+
+        <article class="panel findings-panel">
+          <div class="panel-heading"><div><p class="eyebrow">Transcript</p><h3>Steps</h3></div><span id="kex-note" class="tag">Not run yet</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Step</th><th>Party</th><th>Operation</th><th>Time</th><th>Output</th></tr></thead>
+              <tbody id="kex-steps"></tbody>
+            </table>
+          </div>
+          <div class="boundary-note">
+            <strong>Boundary disclosure</strong>
+            <p id="kex-boundary">ML-KEM-768 (FIPS 203) is provided beside the FIPS 140-3 boundary of certificate #4718. Keys and secrets are shown only as SHA-256 fingerprints; the private key stays in the agent and is released after the run.</p>
+          </div>
+        </article>
       </section>
 
       <section id="entropy-page" class="page">

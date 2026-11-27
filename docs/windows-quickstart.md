@@ -37,11 +37,17 @@ and then `Run anyway`. Signed builds will remove this step.
 
 Veloce Desktop starts a local service on this computer only and opens your
 browser. Nothing listens on the network, and no scanned content leaves the
-machine.
+machine. The only outbound request is the API-key check with the Lightrider
+EMS.
 
-- **qSearch**: choose a folder, click `Start qSearch`, and read the counts,
-  algorithm chart, and findings table. `Open report folder` shows the
-  generated reports under `Documents\Veloce Reports`.
+- **qSearch**: enter your Lightrider API key and click `Activate`. This is
+  the only step that needs an internet connection. Discovery of this computer
+  then starts by itself and repeats at every launch; use `Add folder` to
+  include project folders. The page shows the cryptographic assets, their
+  migration priority, and the recommended replacement. `Open report folder`
+  shows the reports under `Documents\Veloce Reports\automatic`.
+- **Key exchange**: runs an ML-KEM-768 key exchange when the Veloce FIPS
+  runtime is installed; discovery-only downloads show it as unavailable.
 - **Security dashboard** and **Entropy**: these pages show live data only
   when the Veloce FIPS runtime is installed. Release packages downloaded
   from GitHub are discovery-only, so they display `Agent unavailable` and

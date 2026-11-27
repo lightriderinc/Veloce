@@ -6,11 +6,17 @@ on macOS starts a loopback-only UI and opens it in the default browser.
 
 The UI provides:
 
-- a folder picker and **Start qSearch** button;
-- finding counts, risk classification, algorithm visualization, and a findings
+- qSearch, enabled by a Lightrider API key: enter the key once on the qSearch
+  page; it is checked with the Lightrider EMS and stored for the current user;
+- automatic discovery: once the key is active, the host inventory and any
+  watched folders are scanned at launch and daily, with no button to press;
+- the CBOM view: readiness, cryptographic assets with migration priority and
+  recommended replacement, blind spots, algorithm counts, and a findings
   table;
-- generated JSON, CSV, CycloneDX 1.6, M-23-02, workbook, and executive-summary
-  reports under `Documents/Veloce Reports`;
+- a Key exchange page that runs ML-KEM-768 between two local parties and
+  shows the result as fingerprints (full-runtime packages only);
+- generated JSON, CSV, CycloneDX 1.6, evaluation, M-23-02, workbook, and
+  executive-summary reports under `Documents/Veloce Reports/automatic`;
 - live Veloce agent status, FIPS module version and certificate, pre-load
   SHA-256 verification, module status, CAST results, local entropy verification
   counters, and PQC provider self-test state;

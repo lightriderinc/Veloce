@@ -212,3 +212,312 @@ def test_macos_full_runtime_exports_socket_before_cli(monkeypatch, tmp_path):
     snapshot = service.fips_snapshot()
     assert snapshot["live"] is True
     assert observed[0] == ("status", str(tmp_path / "agent.sock"))
+
+
+# ------------------------------------------- Lightrider API key (spec 4.9)
+
+VALID_KEY = "lr_testkey_0123456789abcdef"
+
+
+@pytest.fixture()
+def desktop(monkeypatch, tmp_path):
+    """A service with private state and report directories and no agent."""
+    state = tmp_path / "state"
+    monkeypatch.setattr(veloce_desktop, "_user_state_dir", lambda *_: state)
+    monkeypatch.setenv("VELOCE_REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.delenv("VELOCE_EMS_ENDPOINT", raising=False)
+    monkeypatch.delenv("VELOCE_EMS_CA_FILE", raising=False)
+    service = veloce_desktop.DesktopService("token")
+    service.state_dir = state
+    return service
+
+
+def _accept_only(valid_key):
+    def verify(api_key, endpoint=None, timeout=10.0):
+        if api_key == valid_key:
+            return "valid", "accepted by the Lightrider EMS"
+        return "invalid", "the Lightrider EMS does not recognize this API key"
+    return verify
+
+
+@pytest.fixture()
+def mock_ems(tmp_path):
+    """HTTPS server with the EMS answer contract: 200 for one key, else 401."""
+    import http.server
+    import ssl
+    import threading
+
+    cert, key = tmp_path / "ems.pem", tmp_path / "ems.key"
+    made = subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+         "-keyout", str(key), "-out", str(cert), "-days", "1",
+         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+        capture_output=True)
+    if made.returncode != 0:
+        pytest.skip("openssl unavailable; cannot create the mock EMS certificate")
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(
+                int(self.headers.get("Content-Length", "0"))))
+            seen.append((self.path, body))
+            ok = self.headers.get("Authorization") == f"Bearer {VALID_KEY}"
+            payload = (b'{"bytes_hex":"00","receipt":{}}' if ok else
+                       b"unauthorized: invalid Light Rider API key")
+            self.send_response(200 if ok else 401)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(str(cert), str(key))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield {"endpoint": f"https://127.0.0.1:{server.server_address[1]}",
+           "ca_file": str(cert), "seen": seen}
+    server.shutdown()
+    server.server_close()
+
+
+def test_api_key_check_follows_the_ems_answer(mock_ems, monkeypatch):
+    monkeypatch.setenv("VELOCE_EMS_CA_FILE", mock_ems["ca_file"])
+    endpoint = mock_ems["endpoint"]
+    assert veloce_desktop.verify_api_key(VALID_KEY, endpoint)[0] == "valid"
+    assert veloce_desktop.verify_api_key("lr_wrong_0000000000", endpoint)[0] == "invalid"
+    path, body = mock_ems["seen"][0]
+    assert path == "/v1/entropy/request"
+    assert body["bytes"] == 1 and body["policy"] == "fastest_available"
+    # Plain HTTP is refused before any request is made.
+    plain = endpoint.replace("https://", "http://")
+    assert veloce_desktop.verify_api_key(VALID_KEY, plain)[0] == "unreachable"
+    assert len(mock_ems["seen"]) == 2
+
+
+def test_api_key_check_pins_the_trust_anchor(mock_ems, monkeypatch):
+    """Without the override the pinned ISRG root rejects any other issuer."""
+    monkeypatch.delenv("VELOCE_EMS_CA_FILE", raising=False)
+    verdict, detail = veloce_desktop.verify_api_key(VALID_KEY, mock_ems["endpoint"])
+    assert verdict == "unreachable" and "unreachable" in detail
+    assert mock_ems["seen"] == []
+
+
+def test_api_key_check_reports_an_unreachable_service():
+    verdict, _ = veloce_desktop.verify_api_key(VALID_KEY, "https://127.0.0.1:9")
+    assert verdict == "unreachable"
+
+
+def test_qsearch_is_locked_without_an_api_key(desktop, monkeypatch):
+    calls = []
+    monkeypatch.setattr(veloce_desktop, "verify_api_key",
+                        lambda *a, **k: calls.append(a) or ("valid", ""))
+    overview = desktop.qsearch_overview()
+    assert overview["license"]["state"] == "missing"
+    assert overview["license"]["qsearch_enabled"] is False
+    assert overview["result"] is None and overview["watch_folders"] == []
+    assert overview["discovery"]["state"] == "idle"
+    with pytest.raises(RuntimeError, match="locked"):
+        desktop.start_discovery("manual")
+    assert calls == [], "no network request may be made without a stored key"
+
+
+def test_activation_stores_only_an_accepted_key(desktop, monkeypatch):
+    monkeypatch.setattr(veloce_desktop, "verify_api_key", _accept_only(VALID_KEY))
+    monkeypatch.setattr(desktop, "maybe_auto_discover", lambda *_: None)
+    license_file = desktop.state_dir / "license.json"
+
+    with pytest.raises(ValueError, match="starts with lr_"):
+        desktop.activate_license("not a key")
+    with pytest.raises(ValueError, match="does not recognize"):
+        desktop.activate_license("lr_wrong_0000000000")
+    assert not license_file.exists()
+
+    status = desktop.activate_license(f"  {VALID_KEY}\n")
+    assert status["state"] == "active" and status["qsearch_enabled"] is True
+    assert VALID_KEY not in json.dumps(status)
+    assert status["key_hint"].startswith("lr_te") and "…" in status["key_hint"]
+    assert json.loads(license_file.read_text())["api_key"] == VALID_KEY
+    if veloce_desktop.os.name != "nt":
+        assert license_file.stat().st_mode & 0o077 == 0
+
+    assert desktop.remove_license()["state"] == "missing"
+    assert not license_file.exists()
+
+
+def test_activation_does_not_store_a_key_it_cannot_check(desktop, monkeypatch):
+    monkeypatch.setattr(veloce_desktop, "verify_api_key",
+                        lambda *a, **k: ("unreachable", "Lightrider EMS is unreachable"))
+    with pytest.raises(RuntimeError, match="not stored"):
+        desktop.activate_license(VALID_KEY)
+    assert not (desktop.state_dir / "license.json").exists()
+
+
+def _store_license(desktop, age_seconds, state="active"):
+    stamp = int(veloce_desktop.time.time()) - age_seconds
+    veloce_desktop._write_private_json(desktop.state_dir / "license.json", {
+        "api_key": VALID_KEY, "state": state, "validated_unix": stamp,
+        "checked_unix": stamp})
+
+
+@pytest.mark.parametrize("age,state,enabled", [
+    (60, "active", True),
+    (veloce_desktop.LICENSE_RECHECK_SECONDS * 3, "grace", True),
+    (veloce_desktop.LICENSE_GRACE_SECONDS + 60, "expired", False),
+])
+def test_offline_period_for_a_checked_key(desktop, age, state, enabled):
+    _store_license(desktop, age)
+    status = desktop.license_status()
+    assert status["state"] == state and status["qsearch_enabled"] is enabled
+
+
+def test_recheck_revokes_refused_key_and_keeps_key_when_offline(desktop, monkeypatch):
+    _store_license(desktop, veloce_desktop.LICENSE_RECHECK_SECONDS * 2)
+    monkeypatch.setattr(veloce_desktop, "verify_api_key",
+                        lambda *a, **k: ("unreachable", "offline"))
+    assert desktop.refresh_license()["state"] == "grace"
+    # The failed attempt is not repeated until the retry interval passes.
+    monkeypatch.setattr(veloce_desktop, "verify_api_key",
+                        lambda *a, **k: pytest.fail("checked again too early"))
+    assert desktop.refresh_license()["qsearch_enabled"] is True
+
+    monkeypatch.setattr(veloce_desktop, "verify_api_key",
+                        lambda *a, **k: ("invalid", "refused"))
+    status = desktop.refresh_license(force=True)
+    assert status["state"] == "invalid" and status["qsearch_enabled"] is False
+    assert desktop.qsearch_overview()["result"] is None
+
+
+def test_packaged_agent_receives_the_active_api_key(desktop):
+    assert desktop._active_api_key() == ""
+    _store_license(desktop, 60)
+    assert desktop._active_api_key() == VALID_KEY
+    _store_license(desktop, 60, state="invalid")
+    assert desktop._active_api_key() == ""
+
+
+# -------------------------------------- automatic discovery (spec 4.8)
+
+QSEARCH_BIN = ROOT / "build" / "bin" / "qsearch"
+
+
+def _wait_for_discovery(desktop, timeout=60.0):
+    deadline = veloce_desktop.time.time() + timeout
+    while veloce_desktop.time.time() < deadline:
+        overview = desktop.qsearch_overview()
+        if overview["discovery"]["state"] in ("complete", "failed"):
+            return overview
+        veloce_desktop.time.sleep(0.1)
+    pytest.fail("automatic discovery did not finish")
+
+
+def test_discovery_runs_automatically_and_fills_the_cbom_view(desktop, tmp_path):
+    if not QSEARCH_BIN.exists():
+        pytest.skip("qsearch not built (cargo build --release)")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "legacy.c").write_text(
+        "RSA_generate_key(2048, 65537, 0, 0);\nECDH_compute_key(k);\n"
+        "ECDSA_sign(0, d, 32, s, &n, k);\nMD5(x);\n")
+    (project / "modern.rs").write_text("let kp = mlkem_generate_keypair();\n")
+    _store_license(desktop, 60)
+    desktop.set_watch_folder("add", str(project))  # starts a run, no click
+
+    overview = _wait_for_discovery(desktop)
+    assert overview["discovery"]["error"] is None
+    assert overview["watch_folders"] == [str(project.resolve())]
+    result = overview["result"]
+    assert "host inventory" in result["scan_root"]
+    assert str(project.resolve()) in result["scan_root"]
+
+    assets = {a["name"]: a for a in result["assets"]}
+    assert assets["RSA"]["priority"] == "P1" and "ML-KEM-768" in assets["RSA"]["target"]
+    assert assets["ECDH"]["priority"] == "P1"
+    assert assets["ECDSA"]["priority"] == "P2" and assets["ECDSA"]["target"] == "ML-DSA-65"
+    assert assets["MD5"]["priority"] == "P3" and assets["MD5"]["target"] == "SHA-384"
+    assert assets["ML-KEM"]["classification"] == "pqc-ready"
+    assert assets["ML-KEM"]["target"] == ""
+    assert result["assets"][0]["priority"] == "P1", "assets are ordered by priority"
+
+    evaluation = result["evaluation"]
+    counts = evaluation["counts"]
+    assert evaluation["priorities"]["P1"] >= 2
+    classified = counts["pqc_ready"] + counts["quantum_vulnerable"]
+    assert evaluation["readiness_percent"] == int(
+        100 * counts["pqc_ready"] / classified + 0.5)
+    assert result["cbom"] == {"format": "CycloneDX", "spec_version": "1.6",
+                              "components": counts["assets"]}
+    assert set(veloce_desktop.REPORT_FILES) <= set(result["outputs"])
+    report = Path(result["output"])
+    assert report == desktop.automatic_report_dir() and (report / "cbom.cdx.json").is_file()
+
+    # A new launch shows the previous report at once and starts its own run.
+    relaunched = veloce_desktop.DesktopService("token")
+    first = relaunched.qsearch_overview()
+    assert first["result"]["generated_unix"] == result["generated_unix"]
+    assert first["discovery"]["state"] in ("running", "complete")
+    assert first["discovery"]["trigger"] == "launch"
+    _wait_for_discovery(relaunched)
+
+    # Removing the key hides the results again.
+    desktop.remove_license()
+    assert desktop.qsearch_overview()["result"] is None
+
+
+def test_discovery_never_replaces_a_directory_it_did_not_write(desktop):
+    if not QSEARCH_BIN.exists():
+        pytest.skip("qsearch not built (cargo build --release)")
+    foreign = desktop.automatic_report_dir()
+    foreign.mkdir(parents=True)
+    (foreign / "keep.txt").write_text("user data")
+    _store_license(desktop, 60)
+    desktop.start_discovery("manual")
+    overview = _wait_for_discovery(desktop)
+    assert overview["discovery"]["state"] == "failed"
+    assert "not a qSearch report" in overview["discovery"]["error"]
+    assert (foreign / "keep.txt").read_text() == "user data"
+    assert [p.name for p in foreign.parent.iterdir()] == ["automatic"]
+
+
+def test_watch_folder_rules(desktop, tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop, "maybe_auto_discover", lambda *_: None)
+    with pytest.raises(ValueError, match="existing folder"):
+        desktop.set_watch_folder("add", str(tmp_path / "missing"))
+    folder = tmp_path / "src"
+    folder.mkdir()
+    assert desktop.set_watch_folder("add", str(folder)) == [str(folder.resolve())]
+    assert desktop.set_watch_folder("add", str(folder)) == [str(folder.resolve())]
+    assert desktop.set_watch_folder("remove", str(folder.resolve())) == []
+
+
+# ------------------------------------------------ key exchange (spec 6.4)
+
+def test_key_exchange_needs_the_runtime(desktop, monkeypatch):
+    monkeypatch.setattr(veloce_desktop, "find_tool", lambda *_: None)
+    monkeypatch.setattr(desktop, "_release_manifest",
+                        lambda: {"mode": "discovery-only"})
+    with pytest.raises(RuntimeError, match="discovery-only"):
+        desktop.run_key_exchange()
+
+
+def test_key_exchange_returns_transcript_and_boundary_context(desktop, monkeypatch):
+    monkeypatch.setattr(veloce_desktop, "find_tool",
+                        lambda *_: Path("/opt/veloce/bin/veloce"))
+    monkeypatch.setattr(veloce_desktop, "load_record",
+                        lambda _: {"pqc_inside_fips_boundary": False})
+
+    def fake_command(command, timeout=20):
+        if command[-1] == "kex-demo":
+            return {"format": "veloce-kex-demo/1", "secrets_match": True}
+        return {"approved_mode": True,
+                "entropy": {"source_kind": "cpu-rdseed", "healthy": True}}
+
+    monkeypatch.setattr(veloce_desktop, "run_json_command", fake_command)
+    run = desktop.run_key_exchange()
+    assert run["transcript"]["secrets_match"] is True
+    assert run["context"] == {"approved_mode": True, "entropy_healthy": True,
+                              "entropy_source_kind": "cpu-rdseed",
+                              "pqc_inside_fips_boundary": False}

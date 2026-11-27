@@ -359,6 +359,39 @@ td:last-child { max-width: 520px; color: var(--muted); overflow-wrap: anywhere; 
 .classification.ready { color: var(--good); background: color-mix(in srgb, var(--good-dot) 14%, transparent); }
 .classification.context { color: var(--muted); background: var(--surface-2); }
 
+.field-note { margin: 10px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.license-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 14px; padding: 0 4px; color: var(--muted); font-size: 13px; }
+.license-detail { flex: 1; min-width: 0; }
+.quiet-button.inline { display: inline; margin-top: 0; font-size: 13px; }
+.scope-panel { margin-top: 16px; }
+.content-grid.top { align-items: start; }
+.folder-list, .note-list { list-style: none; margin: 0; padding: 0; }
+.folder-list li, .note-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.folder-list li:last-child, .note-list li:last-child { border-bottom: 0; padding-bottom: 2px; }
+.folder-list .folder-path, .note-list .note-title { min-width: 0; overflow-wrap: anywhere; }
+.folder-list .folder-kind, .note-list .note-detail { color: var(--muted); font-size: 13px; }
+.note-list li { display: block; }
+.note-list .note-title { display: block; font-weight: 600; }
+.note-list .note-detail { display: block; margin-top: 3px; overflow-wrap: anywhere; }
+.note-list .note-code { display: block; margin-top: 3px; color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.priority { display: inline-block; min-width: 34px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; text-align: center; white-space: nowrap; }
+.priority.p1 { color: #ffffff; background: var(--lr-gradient-warm); }
+.priority.p2 { color: var(--bad); background: color-mix(in srgb, var(--bad-dot) 12%, transparent); }
+.priority.p3 { color: var(--warn); background: color-mix(in srgb, var(--warn-dot) 16%, transparent); }
+.priority.none { color: var(--muted); background: var(--surface-2); }
+.asset-name { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.asset-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+
+/* -------------------------------------------------------- key exchange */
+.kex-stage { display: grid; grid-template-columns: 1fr minmax(220px, .7fr) 1fr; gap: 20px; align-items: stretch; margin-top: 20px; }
+.kex-party .record-list div { grid-template-columns: 110px 1fr; }
+.kex-party .record-list dd { font-family: var(--mono); font-size: 13px; }
+.kex-wire { display: flex; flex-direction: column; justify-content: center; gap: 14px; }
+.kex-message { position: relative; display: grid; gap: 2px; padding: 14px 44px 14px 16px; border: 1px dashed var(--line-strong); border-radius: var(--radius-md); color: var(--muted); font-size: 13px; opacity: .45; transition: opacity .3s ease, border-color .3s ease, background-color .3s ease; }
+.kex-message strong { color: var(--ink); font-size: 14px; font-weight: 600; }
+.kex-message .kex-arrow { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--accent); font-size: 22px; }
+.kex-message.sent { opacity: 1; border-style: solid; border-color: var(--accent); background: var(--accent-soft); }
+
 /* ------------------------------------------------------------- entropy */
 .mixin-row { display: flex; align-items: center; gap: 14px; margin: 16px 0 18px; }
 .switch { position: relative; display: inline-block; width: 51px; height: 31px; flex: none; }
@@ -440,7 +473,7 @@ td:last-child { max-width: 520px; color: var(--muted); overflow-wrap: anywhere; 
 @media (max-width: 1120px) {
   main { padding-inline: 26px; }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .content-grid, .scan-hero { grid-template-columns: 1fr; }
+  .content-grid, .scan-hero, .kex-stage { grid-template-columns: 1fr; }
   .hero-card { flex-direction: column; align-items: flex-start; }
   .flow { flex-wrap: wrap; }
   .flow-step { flex: 1 1 45%; }

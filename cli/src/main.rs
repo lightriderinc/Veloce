@@ -1,6 +1,8 @@
 // Veloce CLI (spec 7): operator commands over the authenticated local IPC
 // channel. Crypto-free thin client; machine-readable output is never
 // polluted by the banner (spec 7.3).
+mod sha256;
+
 use std::env;
 use std::io::IsTerminal;
 #[cfg(unix)]
@@ -288,6 +290,7 @@ fn usage() -> ! {
          policies          policy profiles\n  \
          cbom [cyclonedx]  export CBOM (default: records format)\n  \
          diag              write a redacted diagnostic bundle\n  \
+         kex-demo          ML-KEM-768 key exchange transcript (fingerprints only)\n  \
          scan <path>       run qSearch source/cert discovery\n  \
          system-scan       inventory crypto modules on this host\n",
         VERSION
@@ -343,6 +346,7 @@ fn main() {
             run("export_cbom", &format!("{{\"format\":{}}}", esc(format)));
         }
         "diag" => run("generate_diagnostic_bundle", "{}"),
+        "kex-demo" => kex_demo(),
         "scan" | "system-scan" => {
             let mode = if args[0] == "scan" { "scan" } else { "system" };
             let mut qargs: Vec<String> = vec![mode.to_string()];
@@ -371,6 +375,164 @@ fn main() {
             }
         }
         _ => usage(),
+    }
+}
+
+fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn b64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let mut buf: u32 = 0;
+    let mut bits = 0;
+    for c in input.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn fingerprint(data: &[u8]) -> String {
+    let mut h = sha256::Sha256::new();
+    h.update(data);
+    sha256::hex(&h.finalize())
+}
+
+// One agent operation of the key-exchange transcript: returns the response
+// text and the round-trip time, or ends the command with the agent's error.
+fn kex_call(op: &str, params: &str) -> (String, u128) {
+    let started = std::time::Instant::now();
+    let resp = match call(op, params) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("veloce kex-demo: {}", e);
+            std::process::exit(1);
+        }
+    };
+    let elapsed = started.elapsed().as_micros();
+    if extract(&resp, "ok") != Some("true") {
+        eprintln!(
+            "veloce kex-demo: {} failed: {}",
+            op,
+            extract(&resp, "message").unwrap_or("agent error")
+        );
+        std::process::exit(1);
+    }
+    (resp, elapsed)
+}
+
+fn kex_field(resp: &str, key: &str) -> Vec<u8> {
+    match extract(resp, key).and_then(b64_decode) {
+        Some(v) if !v.is_empty() => v,
+        _ => {
+            eprintln!("veloce kex-demo: agent response lacks {}", key);
+            std::process::exit(1);
+        }
+    }
+}
+
+// ML-KEM-768 key exchange between two local parties (spec 6.4). Every
+// cryptographic operation runs in the agent. Shared secrets are compared
+// here and leave this process only as SHA-256 fingerprints; the private key
+// never leaves the agent and is released at the end.
+fn kex_demo() {
+    // 1. Alice: key pair. The private key stays in the agent.
+    let (resp, t_keygen) = kex_call("mlkem_generate_keypair", "{\"parameter_set\":768}");
+    let public_key = kex_field(&resp, "public_key");
+    let handle = extract(&resp, "private_key_handle").unwrap_or("").to_string();
+    let handle_param = format!("\"private_key_handle\":{}", esc(&handle));
+
+    // 2. Bob: encapsulate against Alice's public key.
+    let (resp, t_encaps) = kex_call(
+        "mlkem_encapsulate",
+        &format!("{{\"public_key\":{}}}", esc(&b64_encode(&public_key))),
+    );
+    let ciphertext = kex_field(&resp, "ciphertext");
+    let bob_secret = kex_field(&resp, "shared_secret");
+
+    // 3. Alice: decapsulate Bob's ciphertext.
+    let (resp, t_decaps) = kex_call(
+        "mlkem_decapsulate",
+        &format!(
+            "{{{},\"ciphertext\":{}}}",
+            handle_param,
+            esc(&b64_encode(&ciphertext))
+        ),
+    );
+    let alice_secret = kex_field(&resp, "shared_secret");
+
+    // 4. Tamper check: one flipped ciphertext bit must not yield the secret
+    //    (FIPS 203 implicit rejection returns an unrelated value).
+    let mut tampered = ciphertext.clone();
+    tampered[0] ^= 0x01;
+    let (resp, t_tamper) = kex_call(
+        "mlkem_decapsulate",
+        &format!(
+            "{{{},\"ciphertext\":{}}}",
+            handle_param,
+            esc(&b64_encode(&tampered))
+        ),
+    );
+    let tampered_secret = kex_field(&resp, "shared_secret");
+
+    let (_, _) = kex_call("release_key", &format!("{{{}}}", handle_param));
+
+    println!(
+        "{{\"format\":\"veloce-kex-demo/1\",\"algorithm\":\"ML-KEM-768\",\
+         \"standard\":\"FIPS 203\",\"steps\":[\
+         {{\"step\":1,\"actor\":\"alice\",\"operation\":\"generate key pair\",\
+         \"elapsed_us\":{},\"public_key_bytes\":{},\"public_key_sha256\":\"{}\",\
+         \"private_key\":\"opaque handle held by the agent\"}},\
+         {{\"step\":2,\"actor\":\"bob\",\"operation\":\"encapsulate\",\
+         \"elapsed_us\":{},\"ciphertext_bytes\":{},\"ciphertext_sha256\":\"{}\",\
+         \"shared_secret_bytes\":{},\"shared_secret_sha256\":\"{}\"}},\
+         {{\"step\":3,\"actor\":\"alice\",\"operation\":\"decapsulate\",\
+         \"elapsed_us\":{},\"shared_secret_bytes\":{},\"shared_secret_sha256\":\"{}\"}},\
+         {{\"step\":4,\"actor\":\"alice\",\"operation\":\"decapsulate tampered ciphertext\",\
+         \"elapsed_us\":{},\"shared_secret_sha256\":\"{}\"}}],\
+         \"secrets_match\":{},\"tamper_rejected\":{},\"key_released\":true}}",
+        t_keygen,
+        public_key.len(),
+        fingerprint(&public_key),
+        t_encaps,
+        ciphertext.len(),
+        fingerprint(&ciphertext),
+        bob_secret.len(),
+        fingerprint(&bob_secret),
+        t_decaps,
+        alice_secret.len(),
+        fingerprint(&alice_secret),
+        t_tamper,
+        fingerprint(&tampered_secret),
+        alice_secret == bob_secret,
+        tampered_secret != bob_secret,
+    );
+    if alice_secret != bob_secret || tampered_secret == bob_secret {
+        std::process::exit(1);
     }
 }
 

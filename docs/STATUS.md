@@ -1,8 +1,55 @@
 # Veloce V1 status: pre-release
 
-Spec: plan/veloce-engineering-guide.pdf (v0.3, 2026-08-27).
-Date: 2026-09-17. Version: 1.3.0. Platform validated by this run: Linux
-x86-64. Gate battery: `bash scripts/run_gates.sh` -- all tests passing.
+Spec: plan/veloce-engineering-guide.pdf (v0.4, 2026-11-27).
+Date: 2026-11-27. Version: 1.3.0 plus the unreleased changes below. Platform
+validated by this run: Linux x86-64. Gate battery: `bash scripts/run_gates.sh`,
+92 tests, all passing.
+
+## Unreleased (after 1.3.0): qSearch in the desktop, API key, key exchange
+
+Implemented 2026-11-27 against spec 4.8, 4.9, and 6.4. No version constant
+was changed; these changes are not in a published release.
+
+1. **Lightrider API key (spec 4.9).** qSearch in Veloce Desktop is locked
+   until the Lightrider EMS accepts an API key (`lr_...`). The check is one
+   authenticated one-byte `POST /v1/entropy/request` over TLS with the ISRG
+   Root X1 anchor pinned: 200, 403, and 429 mean the key is known, 401 means
+   it is refused. An accepted key is stored in `license.json` in the per-user
+   state directory (mode 0600), re-checked every 24 hours, usable offline for
+   30 days after the last valid answer, and revoked at once on a 401. The
+   local API and the page receive a key hint, never the key. The same key is
+   written to the packaged agent as `ems.api_key`.
+2. **Automatic discovery and CBOM view (spec 4.8).** `qsearch auto` runs the
+   host collector and every watched folder in one report. Veloce Desktop
+   starts it without user action at launch, on activation, when the watched
+   folders change, and daily; the previous report is shown at once at
+   launch. The page shows readiness, the CBOM asset table with migration
+   priority (P1, P2, P3) and recommended replacement, blind spots, generated
+   files, and the agent runtime records.
+3. **Evaluation (spec 4.8).** `qsearch/src/evaluation.rs` assigns priority
+   and replacement to every finding and writes `evaluation.json`.
+   `cbom.cdx.json` now lists one component per evaluated asset, with the
+   Lightrider values in `properties`. The previous format placed
+   `veloce:*` keys inside `cryptoProperties`, which the CycloneDX 1.6 JSON
+   schema rejects; the new output was validated against that schema by hand
+   on 2026-11-27 (0 errors). The schema files are not vendored, so the gate
+   battery checks the structure, not the schema.
+4. **Key-exchange page (spec 6.4).** `veloce --json kex-demo` runs
+   ML-KEM-768 key generation, encapsulation, decapsulation, and a tampered
+   ciphertext check through the agent and prints lengths, timings, and
+   SHA-256 fingerprints only. The desktop Key exchange page shows the two
+   parties, the two messages on the channel, and the result. It needs the
+   agent, so discovery-only packages show it as unavailable.
+5. **Gates.** `tests/test_desktop.py` (API key, automatic discovery, key
+   exchange model), `tests/test_gate_g2_qsearch.py` (evaluation, CycloneDX
+   components, automatic mode), `tests/test_gate_g3_kex.py` (live agent).
+   The page was also driven in headless Chromium against a mock EMS and a
+   live agent; that run is not part of the battery.
+
+Open items from this change: a signed entitlement endpoint on the EMS to
+replace the one-byte check; whether the `qsearch` and `veloce scan` command
+lines require the key; operating-system keychain storage for the key; native
+runs on Windows and macOS.
 
 ## 1.3.0: cloud entropy integration and the administrator entropy view
 
@@ -164,8 +211,8 @@ entropy is never displayed. The CLI gained `veloce mixin on|off`.
 |---|---|---|
 | G0 | FIPS module self-tests green on the reference machine | GREEN. testwolfcrypt passes; build record captures hash, flags, entropy source. |
 | G1 | Entropy pipeline + PQC KATs and failure injection | GREEN on Linux. Seed path proven: the DRBG only seeds through the Lightrider callback (verified-block counters > 0, zero health failures). PQC PCT + negative tests pass. Windows/macOS native runs still pending platform libraries. |
-| G2 | qSearch detects planted crypto, reports blind spots | GREEN. JSON/CSV/CycloneDX/M-23-02/workbook outputs verified. |
-| G3 | TLS + EMS | PARTIAL. EMS-disabled zero-network test green; mix-in state machine and desktop/CLI controls green. Hybrid TLS data plane still pending the full TLS library build. |
+| G2 | qSearch detects planted crypto, reports blind spots | GREEN. JSON/CSV/CycloneDX/M-23-02/workbook outputs verified; evaluation and automatic mode verified. |
+| G3 | TLS + EMS | PARTIAL. EMS-disabled zero-network test green; mix-in state machine and desktop/CLI controls green; desktop API key, automatic discovery, and ML-KEM-768 key exchange green. Hybrid TLS data plane still pending the full TLS library build. |
 | G4 | Security battery + packaging | PARTIAL. IPC hardening, redaction, zeroization green on Linux. Windows MSI, icon, signing path, checksums, and launcher implemented and statically tested (tests/test_windows_artifacts.py); native Windows/macOS signing and installer execution pending. |
 
 ## Pre-release build
@@ -191,6 +238,12 @@ wolfSSL source leaks in.
   versus an OS DRBG chain for the legacy IG 9.3.A module, and any ESV or
   entropy-assessment path for RDSEED on the Windows 11 and Ubuntu OEs
   (plan/wolfssl-next-steps.pdf section 4).
+- CPU Jitter RNG seed source (`entropy.source: jitter`, jitterentropy-library
+  linked into the agent): specified 2026-11-18 in
+  plan/veloce-engineering-guide.pdf section 5.2, not implemented. A review
+  the same day found no Jitter RNG code in the agent or build, and
+  jitterentropy-rngd is not shipped or required. Release assignment (V1
+  point release or post-V1) and the arm64 default are open decisions.
 
 ## Standing engineering decisions
 

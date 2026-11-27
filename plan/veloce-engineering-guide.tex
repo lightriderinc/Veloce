@@ -9,6 +9,7 @@
 \usepackage{parskip}
 \emergencystretch=1.5em
 \usepackage{enumitem}
+\usepackage{needspace}
 \setlist{nosep,leftmargin=1.4em}
 \usepackage{titlesec}
 \titleformat{\section}{\Large\bfseries\sffamily}{\thesection}{0.8em}{}
@@ -95,15 +96,16 @@
 {\Huge\sffamily\bfseries Veloce}\\[0.4em]
 {\LARGE\sffamily Post-Quantum Cryptography SDK}\\[2.5em]
 {\huge\sffamily\bfseries V1 Engineering Plan}\\[3em]
-\begin{tabular}{ll}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{0.66\textwidth}@{}}
 \toprule
 Organization & Lightrider Inc \\
 Product & Veloce: cryptographic search SDK + FIPS entropy generator \\
-Version & 0.3 (vendor-response aligned) \\
-Date & August 27, 2026 \\
+Version & 0.4 (desktop qSearch and key-exchange additions) \\
+Date & November 27, 2026 \\
 Prepared for & Martin Guo, Quantum Applied Scientist \\
-Status & Linux reference implementation complete; Windows FIPS track unblocked by
-  wolfSSL confirmations of 2026-08-27 \\
+Status & Linux reference implementation complete (release 1.3.0); Windows FIPS track
+  unblocked by the wolfSSL confirmations of 2026-08-27; qSearch API key, automatic
+  discovery, and the key-exchange page implemented 2026-11-27 (unreleased) \\
 \bottomrule
 \end{tabular}
 \vfill
@@ -115,11 +117,13 @@ certificates, network) that produces a Cryptography Bill of Materials (CBOM); an
 \textbf{Veloce crypto core}, a locally deployed
 entropy generator and PQC service built on the wolfCrypt FIPS~140-3 module
 (certificate \#4718) seeded by the Lightrider local entropy provider: a custom
-generate-seed callback drawing OS kernel entropy, verified in-process by Lightrider
-SP~800-90B-style health tests, fail-closed. The module makes no entropy claim and falls
+generate-seed callback drawing CPU RDSEED hardware entropy, verified in-process by
+Lightrider SP~800-90B health tests, fail-closed. The module makes no entropy claim and falls
 under legacy IG~9.3.A (vendor-confirmed 2026-08-27), so the external documented seed
 source is the compliant design. The SDK exposes ML-KEM, ML-DSA, and hybrid TLS~1.3
-through a Python SDK and a desktop UI. Cloud connectivity to the Lightrider EMS is
+through a Python SDK and a desktop UI. In Veloce Desktop, qSearch is enabled by a
+Lightrider API key, runs automatically, and presents the CBOM with its evaluation; a
+key-exchange page runs ML-KEM-768 between two local parties. Cloud connectivity to the Lightrider EMS is
 optional, off by default, and includes a user-controllable cloud-entropy mix-in that
 never weakens the local FIPS entropy claim.
 The checked-in implementation is currently Linux x86-64; the Windows FIPS DLL build path
@@ -136,9 +140,10 @@ deployment claim.
 \section{Executive Summary}\label{sec:exec}
 
 Veloce is Lightrider's V1 PQC SDK. It comprises a cryptographic discovery component
-(qSearch) and a FIPS 140-3 crypto core with a validated entropy pipeline. Both operate
-fully offline; an optional EMS connection provides fleet telemetry and user-controlled
-cloud entropy.
+(qSearch) and a FIPS 140-3 crypto core with a validated entropy pipeline. Both perform
+their work offline. In Veloce Desktop, qSearch is enabled by a Lightrider API key that
+is checked with the EMS (Section~\ref{sec:apikey}); an optional EMS connection provides
+fleet telemetry and user-controlled cloud entropy.
 
 \textbf{Document organization.} This document is the implementation specification for
 Veloce V1 and is sufficient for reimplementation on its own. Sections
@@ -147,15 +152,22 @@ API and deliverables, Section~\ref{sec:security} the security controls,
 Section~\ref{sec:gates} the acceptance tests, Section~\ref{sec:schedule} the build order
 with a component-to-repository map, and the appendices the exact build commands.
 
-\textbf{Implementation snapshot (2026-08-27).} The checked-in implementation contains
-the C++ agent, pure-Python client, Rust CLI, native Rust qSearch source/system scanner,
-CBOM outputs, the Veloce Desktop application (local web UI: security dashboard +
-click-to-scan qSearch), Windows/macOS desktop build paths, and a 42-test gate battery.
-The current source scanner is a single-threaded recursive literal-pattern engine, not yet
-the parallel collector design described as the target below. Hybrid-TLS policy selection
-exists, but the TLS data plane, native Windows FIPS runtime validation, dependency/PCAP
-collectors, and the EMS network client are not implemented. This distinction is
-normative: target requirements must not be reported as delivered functionality.
+\textbf{Implementation snapshot (2026-11-27).} The checked-in implementation contains
+the C++ agent, the pure-Python client, the Rust CLI, the native Rust qSearch
+(source, certificate, and host collectors; automatic mode; evaluation; CBOM outputs),
+the EMS client for the cloud-entropy mix-in (live against the Lightrider EMS), the
+Linux, Windows, and macOS build paths, and a 92-test gate battery. The Veloce Desktop
+application (local web UI) contains the security dashboard, the qSearch page (API key,
+automatic discovery, CBOM and evaluation view; Sections~\ref{sec:qsearch-auto}
+and~\ref{sec:apikey}), the entropy page (Section~\ref{sec:entropy-ui}), and the
+key-exchange page (Section~\ref{sec:kex-ui}). The source scanner is a single-threaded
+recursive literal-pattern engine, not yet the parallel collector design described as the
+target below. Hybrid-TLS policy selection exists. Not implemented: the hybrid TLS data
+plane, native Windows FIPS runtime validation, the dependency and PCAP collectors, EMS
+telemetry and CBOM synchronization, the signed entitlement of
+Section~\ref{sec:apikey}, and the CPU Jitter RNG seed source
+(Section~\ref{sec:jitter}). This distinction is normative: target requirements must not
+be reported as delivered functionality.
 
 \textbf{Vendor response snapshot (2026-08-27).} wolfSSL confirmed in writing:
 (1) Windows FIPS supports \emph{DLL builds only} (the bundled README's static-library
@@ -184,7 +196,9 @@ validated-deployment claim is CMVP publication of the tested OE rows.
   quantum-vulnerable indicators in source code and certificates, and emits JSON, CSV,
   CycloneDX CBOM, and
   OMB M-23-02 inventory fields. Lightrider owns the normalization, correlation,
-  classification, CBOM generation, risk scoring, and reporting layers.
+  classification, CBOM generation, evaluation (migration priority, recommended
+  replacement, readiness), and reporting layers. Veloce Desktop runs it automatically
+  once a Lightrider API key is active.
   \item[Pillar B: Entropy generator and FIPS crypto core.] A native C++17 agent embedding
   the wolfCrypt FIPS 140-3 validated module (CMVP cert \#4718) whose SP~800-90A Hash\_DRBG
   is seeded only by the Lightrider local entropy provider: a custom generate-seed callback
@@ -221,7 +235,9 @@ Entropy source & Lightrider local entropy provider: custom generate-seed callbac
   wolfSSL confirmed it was never tested with v5.2.1 and recommends against it; ESV
   \#E335 covers only the v6.0.0 module. Verification is engineering assurance, not an
   ESV credit. V1 entropy is software-only; hardware QRNG (IDQ Quantis) and the Quantropi
-  quantum-entropy service are post-V1 integrations. \\
+  quantum-entropy service are post-V1 integrations. A CPU Jitter RNG seed source
+  (\code{jitterentropy}) is specified in Section~\ref{sec:jitter} and is not yet
+  implemented. \\
 PQC provider & ML-KEM / ML-DSA compiled \emph{beside} the FIPS boundary & The v5 FIPS
   build strips SHAKE/XOF from in-boundary SHA-3, so FIPS 203/204 code cannot link inside
   it; reported as \code{pqc\_inside\_fips\_boundary:\ false} until wolfSSL's FIPS v7
@@ -235,12 +251,17 @@ qSearch & Rust & The current standard-library-only implementation recursively sc
 SDK client & Pure Python over local IPC & The guidance mandates a pure-Python IPC client
   that never loads the crypto library; private keys are represented only as opaque
   handles. \\
-Cloud entropy & EMS-delivered packets as DRBG \emph{additional input}, default off &
-  SP~800-90A permits additional input with zero credited entropy, so cloud entropy can
+Cloud entropy & EMS-delivered packets mixed into the DRBG as the SP~800-90A
+  \emph{instantiation nonce} (Section~\ref{sec:cloud-entropy}), default off &
+  The packet is mixed in with zero credited entropy, so cloud entropy can
   strengthen output without altering the FIPS claims; the source documents prohibit
   entropy leaving the device, and this design sends none. \\
+Desktop & Local web UI (Python standard library server + static page) & Binds to
+  \code{127.0.0.1} only; invokes the qSearch and Veloce CLI binaries; holds the
+  Lightrider API key; contains no cryptography of its own. \\
 Platforms & Linux x86-64 implemented; Windows 11 x86-64 next (FIPS DLL configuration
-  vendor-confirmed; OE publication pending); macOS separate track &
+  vendor-confirmed; OE publication pending); macOS build track without a
+  validated-deployment claim &
   Platform adapters and release artifacts remain isolated under one repository; no
   unimplemented platform may be advertised as supported. \\
 Licensing & Lightrider commercial EULA wrapping the wolfSSL commercial license & The
@@ -257,6 +278,10 @@ Licensing & Lightrider commercial EULA wrapping the wolfSSL commercial license &
 \toprule
 \textbf{Term} & \textbf{Meaning in this document} \\
 \midrule
+API key & The Lightrider credential (prefix \code{lr\_}) issued by the EMS control
+  plane. It enables qSearch in Veloce Desktop and authenticates EMS requests. \\
+KEM & Key-encapsulation mechanism: one party encapsulates a fresh shared secret to the
+  other party's public key; ML-KEM is the FIPS~203 KEM. \\
 PQC & Post-quantum cryptography: algorithms that resist attack by quantum computers. \\
 Quantum-vulnerable & Cryptography a large quantum computer could break: RSA, DH, ECDH,
   ECDSA. \\
@@ -300,8 +325,11 @@ M-23-02 & The U.S.\ federal memorandum requiring agencies to inventory quantum-v
 \section{Scope and Requirements}\label{sec:scope}
 
 Scope is fixed by the PQC SDK guidance documents and the qSearch architecture notes.
-The single V1 scope change approved by Lightrider is the cloud-entropy mix-in
-(Section~\ref{sec:ems}).
+V1 scope changes approved by Lightrider: the cloud-entropy mix-in
+(Section~\ref{sec:ems}); and, on 2026-11-27, the Lightrider API key that enables qSearch
+(Section~\ref{sec:apikey}), automatic discovery with the CBOM and evaluation view
+(Section~\ref{sec:qsearch-auto}), and the desktop key-exchange page
+(Section~\ref{sec:kex-ui}).
 
 \subsection{In scope (V1)}
 \begin{small}
@@ -314,6 +342,11 @@ qSearch discovery & Source-code and dependency scanning; certificate and protoco
   other quantum-vulnerable cryptography \\
 CBOM & Automatic CBOM export in JSON, CSV, and CycloneDX; M-23-02 inventory fields;
   executive summary; mapping to the Light Rider CBOM workbook \\
+qSearch in the desktop & Enabled by a Lightrider API key; discovery starts without user
+  action at launch and daily; the page shows the CBOM assets, migration priority,
+  recommended replacement, readiness, blind spots, and the agent runtime records \\
+Key exchange & Desktop page that runs ML-KEM-768 key generation, encapsulation, and
+  decapsulation between two local parties and shows the result as fingerprints \\
 Entropy & Lightrider local entropy provider (CPU RDSEED hardware entropy via custom
   generate-seed callback), SP~800-90B RCT/APT health tests on every seed block, fail-closed
   seeding/reseeding of the wolfCrypt DRBG; live entropy specs surfaced in the SDK, CLI,
@@ -327,7 +360,8 @@ FIPS & Startup + conditional self-tests, approved-mode status, per-item validati
 EMS (optional) & Telemetry/CBOM synchronization; user-controllable cloud-entropy mix-in;
   disabled by default with a zero-network-traffic guarantee \\
 Platforms & Windows 11 x86-64 (MSI + Windows service) and Linux x86-64
-  (deb/rpm + systemd unit) \\
+  (deb/rpm + systemd unit); macOS (x86-64, arm64) as a build track without a
+  validated-deployment claim, because no wolfCrypt certificate lists a macOS OE \\
 \bottomrule
 \end{tabularx}
 \end{small}
@@ -336,7 +370,7 @@ Platforms & Windows 11 x86-64 (MSI + Windows service) and Linux x86-64
 Quantum Light hardware and QPU-derived entropy as \emph{seed} sources; D-QKD; mobile;
 tactical hardware; customer-specific FIPS operational environments; multi-source entropy
 pooling; proprietary algorithms; automatic remediation/migration orchestration in qSearch;
-macOS. \emph{Do not expand V1 scope without approval.}
+a validated-deployment claim on macOS. \emph{Do not expand V1 scope without approval.}
 
 \subsection{Standards and policy baseline}
 \begin{small}
@@ -350,7 +384,9 @@ SP 800-90B & Entropy source health tests & RCT (cutoff 4) + APT (13/512) at
   $H = 8$ bits/sample on the RDSEED seed stream, 1024-sample startup test (engineering
   assurance; no ESV certificate exists for v5.2.1, legacy IG~9.3.A applies) \\
 SP 800-90C & RBG construction & RDSEED entropy source seeding the module DRBG directly;
-  the optional OS DRBG source is an RBGC chain and carries no security-strength claim \\
+  the optional OS DRBG source is an RBGC chain and carries no security-strength claim;
+  the specified CPU Jitter RNG source (Section~\ref{sec:jitter}) also seeds the DRBG
+  directly \\
 FIPS 203 / 204 & PQC algorithms & ML-KEM-768 (default), ML-DSA \\
 TLS 1.3 (RFC 8446) & Protocol & Hybrid groups, e.g.\ \code{X25519MLKEM768} \\
 CycloneDX CBOM & Inventory format & qSearch + SDK CBOM export \\
@@ -368,8 +404,10 @@ versioned so it can adopt them without breaking consumers.}
 
 One native agent owns all keys, entropy, and FIPS state. Python and the CLI are thin,
 crypto-free IPC clients. qSearch is a separate Rust binary outside the FIPS boundary that
-shares only the CBOM data model with the SDK. EMS is reachable only from the agent, only
-when enabled.
+shares only the CBOM data model with the SDK. Veloce Desktop is the local web UI: it
+invokes the qSearch and CLI binaries and holds the Lightrider API key. EMS is reached
+from the agent when EMS mode is enabled, and from Veloce Desktop for the API-key check
+of Section~\ref{sec:apikey}; no other component opens a network connection.
 
 \begin{center}
 \begin{tikzpicture}[
@@ -383,6 +421,9 @@ when enabled.
   \node[box, minimum width=7em]    (cli) at (4.9,0)   {\icTerm\ Veloce CLI};
   \node[box, fill=lrblue!8, minimum width=10em] (qs) at (10.8,0)
     {\icSearch\ \textbf{qSearch} (Rust)\\\scriptsize collectors + CBOM engine};
+
+  \node[box, minimum width=20em] (desk) at (7.85,1.75)
+    {\icTerm\ Veloce Desktop\\\scriptsize local web UI, API key};
 
   % --- IPC (row 1) ---
   \node[box, minimum width=21em] (ipc) at (2.6,-2.0)
@@ -418,6 +459,9 @@ when enabled.
   \draw[arrow] (ent) -- node[right, font=\scriptsize]{seed} (wc);
   \draw[dline] (agent.east) -- node[above, font=\scriptsize]{mTLS} (ems.west);
   \draw[dline] (qs.south) -- node[right, font=\scriptsize]{CBOM sync} (ems.north);
+  \draw[arrow] (desk.south -| cli.north) -- (cli.north);
+  \draw[arrow] (desk.south -| qs.north) -- (qs.north);
+  \draw[dline] (desk.east) -- ++(1.5,0) |- node[pos=0.22, left, font=\scriptsize, align=right]{API-key\\check} (ems.east);
   \draw[dline] (qs.west) -- ++(-0.5,0) |- node[pos=0.75, above, font=\scriptsize]{CBOM records} (ipc.east);
 \end{tikzpicture}
 \end{center}
@@ -430,7 +474,12 @@ when enabled.
 \midrule
 Veloce Python SDK & Python & Public API, IPC client, typed results; no direct wolfCrypt
   loading; all cryptography via the agent. \\
-Veloce CLI & Rust & Operator commands: status, self-test, CBOM export, diagnostics, scan. \\
+Veloce CLI & Rust & Operator commands: status, self-test, CBOM export, diagnostics, scan,
+  key-exchange transcript (\code{kex-demo}). \\
+Veloce Desktop & Python + web page & Local web UI on \code{127.0.0.1} with a per-launch
+  token: security dashboard, qSearch (API key, automatic discovery, CBOM and evaluation
+  view), entropy page, key-exchange page. Invokes the qSearch and CLI binaries; never
+  loads wolfCrypt. \\
 Veloce Agent & C++17 & wolfCrypt lifecycle, entropy, keys (opaque handles), policy
   profiles, FIPS self-tests, validation status, CBOM records, EMS client, diagnostics. \\
 wolfCrypt module & C & FIPS 140-3 approved algorithms + Hash\_DRBG (dynamic library;
@@ -442,7 +491,7 @@ Lightrider entropy provider & C++ (agent) & Custom generate-seed callback: CPU R
 PQC provider & C & ML-KEM / ML-DSA from the wolfSSL tree, compiled beside the FIPS
   boundary (see \ref{sec:pqc-boundary}). \\
 qSearch & Rust & Collector adapters, normalization, correlation, classification, CBOM
-  generation, risk scoring, reporting. Fully offline-capable. \\
+  generation, evaluation, reporting. Makes no network request. \\
 EMS & cloud & Fleet telemetry, CBOM aggregation, policy distribution, cloud-entropy
   service. \\
 \bottomrule
@@ -462,8 +511,10 @@ repository, excluded from any public repo).
 
 qSearch discovers cryptography, classifies quantum vulnerability, and maintains the CBOM.
 Collectors are replaceable adapters; the normalization, correlation, classification,
-CBOM, risk, and reporting layers are Lightrider-developed. qSearch runs entirely offline,
-outside the FIPS boundary.
+CBOM, evaluation, and reporting layers are Lightrider-developed. qSearch makes no network
+request and runs outside the FIPS boundary. In Veloce Desktop it is enabled by a
+Lightrider API key (Section~\ref{sec:apikey}) and runs automatically
+(Section~\ref{sec:qsearch-auto}).
 
 \subsection{Collector adapters (replaceable)}
 \begin{small}
@@ -483,8 +534,9 @@ Network / PCAP & Planned: Zeek (or Suricata) for live traffic and PCAP: TLS vers
 Windows capture & TShark/Wireshark + Npcap producing PCAP; analysis by Zeek on a Linux
   sensor, WSL, or analysis server (Zeek on Windows is experimental) & Windows \\
 Endpoint / config & Implemented on Linux: \code{ldconfig}, library paths,
-  \code{/proc/crypto}, \code{/proc/*/maps}, SSH, certificate stores, and policy files;
-  Windows/macOS collectors planned & Linux \\
+  \code{/proc/crypto}, \code{/proc/*/maps}, SSH, certificate stores, and policy files.
+  Windows and macOS collectors are present in \code{qsearch/src/system.rs} and are not
+  exercised by the Linux gate battery & Linux \\
 \bottomrule
 \end{tabularx}
 \end{small}
@@ -495,8 +547,8 @@ model before bundling; fallback is ``bring-your-own-collector'' integration.}
 
 \subsection{Lightrider-owned layers}
 Normalization $\rightarrow$ correlation $\rightarrow$ quantum-vulnerability classification
-$\rightarrow$ CBOM generation $\rightarrow$ risk prioritization $\rightarrow$ reporting
-$\rightarrow$ EMS synchronization. These layers are written in Rust and are
+$\rightarrow$ CBOM generation $\rightarrow$ evaluation (Section~\ref{sec:qsearch-auto})
+$\rightarrow$ reporting $\rightarrow$ EMS synchronization. These layers are written in Rust and are
 collector-agnostic.
 
 \subsection{One internal finding format}
@@ -524,8 +576,10 @@ digital signatures, authentication, code/firmware signing. Classification flags 
 ECDH, ECDSA (and small-key symmetric use) as quantum-vulnerable; ML-KEM/ML-DSA usage is
 recognized and reported as PQC-ready.
 
-Outputs: \textbf{JSON} (canonical), \textbf{CSV}, \textbf{CycloneDX CBOM},
-\textbf{M-23-02 inventory fields}, \textbf{executive summary}, and \textbf{SDK runtime
+Outputs: \textbf{JSON} (canonical, \code{findings.json}), \textbf{CSV},
+\textbf{CycloneDX CBOM} (\code{cbom.cdx.json}), \textbf{evaluation}
+(\code{evaluation.json}, Section~\ref{sec:qsearch-auto}), \textbf{M-23-02 inventory
+fields}, \textbf{executive summary}, the two workbook CSV files, and \textbf{SDK runtime
 validation records} (the Veloce agent's own CBOM self-report merges into the same store).
 
 \subsection{Coverage assurance and outlier names}
@@ -561,7 +615,8 @@ human disposition remain in the audit record.
 
 The model-provider credential is stored once in Lightrider's server-side secret manager
 and is never shipped in qSearch, a wheel, a CLI flag, a repository, or a customer report.
-Customers authenticate to Lightrider with a scoped tenant credential; the gateway attaches
+Customers authenticate to Lightrider with the API key of Section~\ref{sec:apikey}; the
+gateway attaches
 the provider credential and applies quotas, redaction, retention, and audit policy. Calls
 are batched per scan/chunk, not made once per keyword. A bring-your-own-key mode and a
 fully local/offline model are optional deployment profiles. AI failure, denial, or timeout
@@ -576,7 +631,202 @@ does not use an index, AST, memory mapping, Aho--Corasick, or incremental hashes
 Target upgrade: parallel ignore-aware walking; one compiled Aho--Corasick/regex-set pass;
 bounded streaming; and incremental re-scan keyed on file hashes. AI runs only on the much
 smaller finding set. Benchmarks and false-positive/blind-spot reporting are release gates
-(Section~\ref{sec:gates}).
+(Section~\ref{sec:gates}). Until the target upgrade lands, the automatic run of
+Section~\ref{sec:qsearch-auto} covers the host inventory and the watched folders only; it
+never walks a whole disk.
+
+\subsection{Evaluation, automatic discovery, and the CBOM view (addition specified
+2026-11-27)}\label{sec:qsearch-auto}
+
+\textbf{Evaluation (rule set 1).} Every run evaluates its own findings; the rules are
+deterministic and offline (\code{qsearch/src/evaluation.rs}).
+
+\begin{small}
+\begin{tabularx}{\textwidth}{@{}lL@{}}
+\toprule
+\textbf{Value} & \textbf{Rule} \\
+\midrule
+Priority P1 & Quantum-vulnerable, risk high, and the cryptographic service protects
+  confidentiality (key establishment, encrypted connection, key material at rest).
+  Recorded traffic is exposed to later decryption. \\
+Priority P2 & Quantum-vulnerable, risk high, any other service (digital signature,
+  authentication, algorithms registered with the kernel). \\
+Priority P3 & Quantum-vulnerable, risk medium (review). \\
+No priority & PQC-ready and context findings. \\
+Replacement & Key establishment or encrypted connection: ML-KEM-768, with
+  \code{X25519MLKEM768} for TLS~1.3. Signature or authentication: ML-DSA-65. Both
+  services, or key material at rest: both. 3DES and RC4: AES-256-GCM. MD5: SHA-384. \\
+Asset & One CBOM component per distinct algorithm, library, certificate store, key, or
+  configuration name. It carries the highest risk and priority of its findings, the
+  occurrence count, the services, the collectors, and up to 64 evidence locations. \\
+Asset order & Priority, then risk, then occurrence count, then name. \\
+Readiness & PQC-ready findings divided by the sum of PQC-ready and quantum-vulnerable
+  findings, as a rounded percentage; ``not applicable'' when the sum is zero. The value
+  is bounded by the blind spots reported in the same run. \\
+Blind spot & A finding whose service is ``coverage limitation''. It is listed
+  separately and is never a CBOM component. \\
+\bottomrule
+\end{tabularx}
+\end{small}
+
+Each finding in \code{findings.json} carries \code{priority}, \code{target}, and
+\code{collector} (\code{host} or \code{source}). \code{evaluation.json} (format
+\code{veloce-qsearch-evaluation/1}) carries \code{rule\_version}, the counts, the
+priority totals, \code{readiness\_percent}, the ordered \code{assets}, and the
+\code{blind\_spots}. \code{cbom.cdx.json} lists the same assets in the same order as
+CycloneDX~1.6 components (\code{cryptographic-asset}, \code{library}, or \code{file}),
+with the Lightrider values in the component \code{properties} list
+(\code{veloce:classification}, \code{veloce:risk}, \code{veloce:priority},
+\code{veloce:occurrences}, \code{veloce:services}, \code{veloce:target}) and the blind
+spots in \code{metadata.properties}. \code{cryptoProperties} holds only fields the
+CycloneDX schema defines, so the file validates against the 1.6 JSON schema.
+
+\textbf{Automatic mode.} The command
+\begin{quote}
+\code{qsearch auto [-{}-root DIR]... [-{}-no-system] -{}-out DIR}\\
+\code{\ \ \ \ [-{}-merge-agent-cbom FILE] [-{}-quiet]}
+\end{quote}
+runs the host collector and scans every \code{-{}-root} folder in one run and writes one
+report set. The scope string is
+``host inventory'' followed by the folders. A run with no host collector and no folder
+is a usage error (exit status 2).
+
+\textbf{Desktop behavior.} With an active API key (Section~\ref{sec:apikey}), Veloce
+Desktop starts \code{qsearch auto} without user action:
+\begin{itemize}
+  \item at every launch of the application;
+  \item when an API key is activated;
+  \item when the watched-folder list changes (a change during a run starts one more
+        run);
+  \item 24 hours after the last completed run while the application stays open;
+  \item on the \emph{Scan now} button.
+\end{itemize}
+The run covers the host inventory and the watched folders (at most 16, chosen with the
+folder picker, stored in \code{desktop.json} in the per-user state directory). When the
+agent is running, its CBOM records (\code{veloce -{}-json cbom}) are merged into the run.
+The report is written to \code{automatic/} under the report directory
+(\code{Documents/Veloce Reports}, or \code{VELOCE\_REPORT\_DIR}): the run writes to a
+staging directory and replaces \code{automatic/} only after the new report loads
+completely, and only when the existing directory is a qSearch report. At launch the
+previous report is shown at once while the new run executes.
+
+\textbf{CBOM view.} The qSearch page shows, from the report files and nothing else:
+four values (readiness, quantum-vulnerable findings, P1 findings, PQC-ready findings);
+the asset table (asset, type, status, priority, occurrences, replacement) in evaluation
+order; the blind spots; the generated files; the algorithm counts; the agent runtime
+records; and the findings table (first 500). The page polls
+\code{GET /api/qsearch/overview} and needs no click to show a result.
+
+\textbf{Local API} (loopback, token-protected). With no active key the overview returns
+no result and \code{rescan} is refused.
+\begin{quote}
+\code{GET\ \ /api/qsearch/overview}\\
+\code{POST /api/qsearch/rescan}\\
+\code{POST /api/qsearch/folders}\quad body \code{\{action: add|remove, path\}}\\
+\code{POST /api/qsearch/select-directory}\\
+\code{POST /api/qsearch/open-report}
+\end{quote}
+
+Acceptance (G2 and the desktop gate group, Section~\ref{sec:gates}): priorities and
+replacements for the planted tree; component order equal to evaluation order; one
+report for host plus folders; a run starts with no user action and fills the view; the
+previous report is shown at relaunch; a directory that is not a qSearch report is never
+replaced.
+
+\subsection{Lightrider API key (addition specified 2026-11-27)}\label{sec:apikey}
+
+\textbf{Requirement.} qSearch in Veloce Desktop is locked until the client provides a
+Lightrider API key that the Lightrider EMS accepts. One key serves the product: the
+same key authenticates the agent's cloud-entropy requests (\code{ems.api\_key},
+Section~\ref{sec:cloud-entropy}).
+
+\textbf{Key.} Issued by the EMS control plane (\code{ems-admin}); format \code{lr\_}
+followed by base64url characters. A value that does not match
+\code{lr\_[A-Za-z0-9\_-]\{8,253\}} is refused without a network request.
+
+\textbf{Check (implemented contract).} The EMS resolves a Bearer key on its draw
+endpoints and answers HTTP~401 for a key the control plane refuses. Veloce Desktop
+sends one authenticated request, \code{POST /v1/entropy/request} with
+\code{\{bytes: 1, policy: fastest\_available\}}, over TLS with the ISRG Root X1 anchor
+pinned (\code{VELOCE\_EMS\_CA\_FILE} overrides; \code{VELOCE\_EMS\_ENDPOINT} overrides
+the endpoint; plain HTTP is refused). The response body is discarded unread.
+
+\begin{small}
+\begin{tabularx}{\textwidth}{@{}lL@{}}
+\toprule
+\textbf{EMS answer} & \textbf{Result} \\
+\midrule
+200 & Key valid. \\
+403 or 429 & Key valid: the key is known and a plan or quota limit applies to the draw. \\
+401 & Key invalid. \\
+Any other status, TLS failure, no connection & Unreachable. \\
+\bottomrule
+\end{tabularx}
+\end{small}
+
+\textbf{States.}
+\begin{small}
+\begin{tabularx}{\textwidth}{@{}lLl@{}}
+\toprule
+\textbf{State} & \textbf{Condition} & \textbf{qSearch} \\
+\midrule
+\code{missing} & No key stored. & Locked \\
+\code{active} & Last valid answer at most 25 hours old. & Enabled \\
+\code{grace} & Last valid answer older than that and at most 30 days old (EMS not
+  reachable since). & Enabled \\
+\code{expired} & Last valid answer older than 30 days. & Locked \\
+\code{invalid} & EMS answered 401 on a re-check. & Locked \\
+\bottomrule
+\end{tabularx}
+\end{small}
+
+\textbf{Rules.}
+\begin{itemize}
+  \item Activation stores the key only after a valid answer. An invalid or unreachable
+        answer stores nothing.
+  \item The stored key is re-checked 24 hours after the last valid answer; an
+        unreachable service is retried hourly. A 401 answer locks qSearch at once.
+  \item Storage: \code{license.json} in the per-user state directory, written
+        atomically with mode 0600. The directory is \code{\textasciitilde/.veloce} on
+        Linux, \code{Lightrider\textbackslash Veloce} under \code{\%LOCALAPPDATA\%} on
+        Windows, and \code{Application Support/Veloce} under
+        \code{\textasciitilde/Library} on macOS. The local API returns the
+        state and a key hint (first five and last four characters), never the key.
+        \open{Operating-system keychain storage for the key.}
+  \item With no key stored, Veloce Desktop makes no network request. With a key stored,
+        its only network request is this check. qSearch itself makes none.
+  \item When Veloce Desktop starts the packaged agent it writes the active key into the
+        agent configuration as \code{ems.api\_key}.
+  \item Local API: \code{GET /api/license} (state); \code{POST /api/license} with
+        body \code{\{api\_key\}} (activate); \code{POST} to
+        \code{/api/license/check} (re-check now) and to \code{/api/license/remove}.
+\end{itemize}
+
+\textbf{Limits of the implemented contract.}
+\begin{itemize}
+  \item The check runs in client code that is published as source, so it is an
+        entitlement signal and not a technical control. Capabilities that must be
+        enforced (rule packs, AI triage, CBOM synchronization) are served by the EMS
+        and authorized there with the same key.
+  \item The EMS serves a presented key at the free grant when its control plane is
+        unreachable, so during such an outage it answers 200 for any key. The daily
+        re-check corrects the state.
+  \item The command-line entry points (\code{qsearch}, \code{veloce scan}) in the
+        full-runtime archive are not key-checked.
+        \open{Whether the command-line entry points require the key, checked through
+        the agent's EMS client.}
+\end{itemize}
+
+\textbf{Target contract.} \dep{Platform item: an EMS entitlement endpoint that
+returns a signed entitlement (plan, features including \code{qsearch}, expiry) under
+the receipt key of \code{GET /v1/pubkey}. Veloce then verifies the entitlement locally
+with the existing receipt verifier, the one-byte draw is removed, and the offline
+period follows the signed expiry.}
+
+Acceptance (desktop gate group): the answer table above against a TLS mock; the pinned
+anchor rejects another issuer; no network request without a stored key; a refused or
+unchecked key is not stored; the state table; revocation on 401; the key never appears
+in an API response or in the page.
 
 % =====================================================================
 \section{Pillar B: Entropy Generator and FIPS Crypto Core}\label{sec:core}
@@ -591,17 +841,19 @@ with PQC and TLS services above it. All failure modes are fail-closed.
   box/.style={draw, rounded corners=2pt, minimum height=2.4em, minimum width=13em, align=center, fill=white},
   arrow/.style={-{Stealth[length=2mm]}, thick},
   node distance=0.5cm]
-  \node[box] (src) {\icWave\ \textbf{CPU RDSEED entropy source}\\\scriptsize x86-64 \code{RDSEED}: conditioned SP 800-90B noise-source output; OS DRBG only by explicit configuration};
+  \node[box] (src) {\icWave\ \textbf{CPU RDSEED entropy source}\\\scriptsize x86-64 \code{RDSEED}: conditioned SP 800-90B\\\scriptsize noise-source output; OS DRBG only by\\\scriptsize explicit configuration};
   \node[box, below=of src] (cond) {\icShield\ \textbf{Lightrider entropy health tests}\\\scriptsize SP 800-90B RCT (cutoff 4) + APT (13/512), $H=8$ bits/sample; 1024-sample startup test + continuous};
   \node[box, fill=fipsgold!12, below=of cond] (drbg) {\icGear\ \textbf{wolfCrypt Hash\_DRBG (SHA-256)}\\\scriptsize 256-bit strength; 64-byte seed (scale factor 2); reseed interval $10^6$; cert \#4718};
   \node[box, below=of drbg] (out) {\icLock\ \textbf{Veloce random-bit output + crypto services}\\\scriptsize ML-KEM, ML-DSA, TLS 1.3 keys, nonces};
-  \node[box, right=1.0cm of drbg, minimum width=9em, fill=lrgray!8] (ems) {\icCloud\ EMS cloud entropy\\\scriptsize optional \emph{additional input}\\\scriptsize never the seed\\\scriptsize signed receipts, Quantropi upstream};
-  \node[box, right=1.0cm of src, minimum width=9em, fill=lrgray!8] (qrng) {\icAtom\ Hardware QRNG (IDQ Quantis)\\\scriptsize alternate local seed source\\\scriptsize post-V1, Quantum Light};
+  \node[box, right=1.0cm of drbg, minimum width=9em, fill=lrgray!8] (ems) {\icCloud\ EMS cloud entropy\\\scriptsize optional mix-in (nonce)\\\scriptsize never the seed\\\scriptsize signed receipts, Quantropi upstream};
+  \node[box, right=0.8cm of src, minimum width=9em, fill=lrgray!8] (qrng) {\icAtom\ Hardware QRNG (IDQ Quantis)\\\scriptsize alternate local seed source\\\scriptsize post-V1, Quantum Light};
   \draw[arrow] (src) -- (cond);
   \draw[arrow] (cond) -- node[right]{\scriptsize custom generate-seed via \code{wc\_SetSeed\_Cb()}} (drbg);
   \draw[arrow] (drbg) -- (out);
   \draw[arrow, dashed, lrgray] (ems) -- (drbg);
+  \node[box, left=0.8cm of src, minimum width=9em, fill=lrgray!8] (jent) {\icWave\ CPU Jitter RNG\\\scriptsize alternate local seed source\\\scriptsize specified, not yet implemented\\\scriptsize Section~\ref{sec:jitter}};
   \draw[arrow, dashed, lrgray] (qrng) -- (src.east);
+  \draw[arrow, dashed, lrgray] (jent) -- (src.west);
 \end{tikzpicture}
 \end{center}
 
@@ -609,14 +861,14 @@ with PQC and TLS services above it. All failure modes are fail-closed.
 vendor-confirmed); its security policy requires the crypto officer to register an
 external seed source. After loading the module and checking
 \code{wolfCrypt\_GetStatus\_fips()}, the agent registers the \emph{Lightrider
-generate-seed callback} with \code{wc\_SetSeed\_Cb()} --- the mechanism wolfSSL's FIPS
-FAQ \S2 prescribes for custom seeding --- and instantiates the FIPS DRBG with
+generate-seed callback} with \code{wc\_SetSeed\_Cb()} (the mechanism wolfSSL's FIPS
+FAQ \S2 prescribes for custom seeding) and instantiates the FIPS DRBG with
 \code{wc\_InitRng()}. The callback acquires seed material from the processor's RDSEED
 instruction (conditioned output of the CPU's SP~800-90B noise source, delivered directly
 to the module DRBG so that no second DRBG sits in the seed path), runs the SP~800-90B
 RCT/APT health tests over every block, and returns it only on pass; any acquisition or health-test failure returns an error, and because the
 FIPS build defines \code{WC\_RNG\_SEED\_CB}, the DRBG then refuses to instantiate or
-reseed --- there is no silent fallback path. wolfEntropy is not used: wolfSSL confirmed
+reseed; there is no silent fallback path. wolfEntropy is not used: wolfSSL confirmed
 on 2026-08-27 that it was never tested with module v5.2.1 and recommends against pairing
 it with the legacy module. The agent exposes
 \code{FipsCore::randomBytes()} as a callback to the separate PQC provider: ML-KEM keygen
@@ -639,7 +891,8 @@ its health-test parameters assume the processor vendor's full-entropy rating
 ($H = 8$ bits per 8-bit sample, $\alpha = 2^{-20}$), and a formal entropy assessment or
 ESV certificate for the RDSEED source on each operational environment remains an open
 vendor item. When RDSEED is absent and \code{os-drbg} is not configured, the agent fails
-closed.
+closed. A third value, \code{jitter}, is specified in Section~\ref{sec:jitter} and is
+not accepted by the agent until that section is implemented.
 
 \textbf{Fail-closed policy.} If entropy initialization, a health test (RCT/APT), or a
 reseed fails, the agent transitions to a degraded state: all key generation, signing,
@@ -650,7 +903,7 @@ There is no API that returns raw entropy, and entropy is never sent to EMS.
 \textbf{Certification position (resolved 2026-08-27).} No ESV certificate applies to
 this module and none is claimed: wolfSSL confirmed ESV \#E335 belongs to their separate
 v6.0.0 module (currently ``Pending Resubmission''), that wolfEntropy was never tested
-with v5.2.1, and that v5.2.4 --- the first version designed for ESV-mode seeding --- is
+with v5.2.1, and that v5.2.4 (the first version designed for ESV-mode seeding) is
 about a year from certification as a \emph{new} certificate. Module \#4718 was validated
 before 2026-01-01 and therefore falls under \emph{legacy} IG~9.3.A, which permits an
 external documented seed source without an attached ESV validation. Veloce's compliance
@@ -665,11 +918,127 @@ verification layer plus the gate battery is that testing.
 entropy provider (CPU RDSEED entropy, health-tested per block; OS DRBG output only by
 explicit configuration). No external hardware entropy device is integrated in V1. Two quantum-entropy integrations follow post-V1: the
 \textbf{Quantropi} quantum-entropy service (QiSpace SEQUR), delivered over the network
-through the EMS cloud-entropy channel as DRBG additional input
+through the EMS cloud-entropy channel as the DRBG mix-in
 (Section~\ref{sec:cloud-entropy}); and the IDQ Quantis QRNG as a local alternate seed
 source for Quantum Light deployments.
 \code{list\_entropy\_providers()} enumerates providers, so new sources are added without
-API change.
+API change. The CPU Jitter RNG of Section~\ref{sec:jitter} is the next local seed source
+and needs no additional hardware.
+
+\subsection{CPU Jitter RNG seed source (addition specified 2026-11-18)}\label{sec:jitter}
+
+\textbf{Status.} Specified, not implemented. A review on 2026-11-18 found no Jitter RNG
+code in the agent, the build scripts, or the release archives: the seed callback has
+exactly two sources, \code{rdseed} and \code{os-drbg}. \code{jitterentropy-rngd} is not
+part of any Veloce installer and Veloce does not depend on it.
+\open{Release assignment. This section adds a seed source beyond the approved V1 scope
+of Section~\ref{sec:scope}; Lightrider decides whether it ships in a V1 point release
+or post-V1.}
+
+\textbf{What it is.} The CPU Jitter RNG (Stephan M\"uller, \code{jitterentropy-library})
+is a true random number generator that needs no dedicated entropy hardware. Its noise
+source is the variation in execution time of a fixed block of hashing and memory-access
+code, measured with the processor's high-resolution counter. The timing deltas are the
+raw samples; the library runs its own SP~800-90B health tests on them (repetition
+count, adaptive proportion, lag predictor, and a startup test that rejects a stuck or
+coarse timer) and conditions them with a SHA-3 family function. In SP~800-90B terms it
+is a non-physical noise source with a vetted conditioning component.
+
+\textbf{Why the library and not the daemon.} \code{jitterentropy-rngd} is a Linux
+daemon that embeds the same Jitter RNG core and writes its output into the kernel pool:
+it injects 64 bytes, credited as 512 bits, through the \code{RNDADDENTROPY} ioctl on
+\code{/dev/random} when the kernel entropy estimate falls below its wakeup threshold,
+and unconditionally every 600 seconds. An application reaches that entropy only through
+\code{getrandom()}, which returns the kernel DRBG's output. For Veloce that is the
+\code{os-drbg} path again, an SP~800-90C RBGC chain with no security-strength claim,
+and the daemon does not exist on Windows. Veloce therefore links the Jitter RNG core
+into the agent and feeds its output to the module DRBG through the existing
+generate-seed callback, so that the construction stays an entropy source seeding a DRBG
+directly. Running \code{jitterentropy-rngd} on a Linux host remains permitted as host
+hardening; it does not change how an \code{os-drbg} agent is classified or reported.
+
+\textbf{Purpose.} The \code{jitter} source gives processors without RDSEED (Apple
+silicon, Linux arm64) an entropy source in place of the \code{os-drbg} chain, and gives
+x86-64 hosts an alternative to RDSEED that does not depend on a vendor-opaque
+instruction. It is one selected source, never mixed with another: multi-source pooling
+stays out of scope.
+
+\needspace{5\baselineskip}
+\textbf{Integration.} The source plugs into the existing generate-seed callback as
+follows.
+\begin{itemize}
+  \item \emph{Configuration.} \code{entropy.source:\ jitter}, also settable through
+        \code{VELOCE\_ENTROPY\_SOURCE=jitter}; reported as
+        \code{source\_kind:\ cpu-jitter}. As with the other sources there is no runtime
+        fallback. \code{rdseed} stays the x86-64 default.
+        \open{Whether \code{jitter} replaces \code{os-drbg} as the arm64 default after
+        Gate G1 passes on arm64.}
+  \item \emph{Source code.} \code{jitterentropy-library} is vendored under
+        \code{vendor/jitterentropy/} at a pinned upstream release tag (v3.7.0 was the
+        newest tag on 2026-11-18) and compiled into the agent binary, outside the FIPS
+        module boundary like the callback itself. The library is dual-licensed
+        BSD-3-Clause or GPL-2.0; Veloce takes it under BSD-3-Clause and lists it in
+        \code{THIRD\_PARTY\_NOTICES.md}.
+  \item \emph{Initialization.} \code{FipsCore::setSeedSource("jitter")} calls
+        \code{jent\_entropy\_init\_ex(osr, JENT\_FORCE\_FIPS)} and then allocates one
+        collector with \code{jent\_entropy\_collector\_alloc(osr, JENT\_FORCE\_FIPS)}
+        that lives for the life of the agent. The library's startup tests take a
+        noticeable time, so a collector is never created per seed request. A non-zero
+        return or a null collector means the source is unavailable and the agent fails
+        closed.
+  \item \emph{Flags.} \code{JENT\_FORCE\_FIPS} is always set.
+        \code{JENT\_FORCE\_INTERNAL\_TIMER} and \code{JENT\_DISABLE\_MEMORY\_ACCESS}
+        are never set: upstream excludes both from SP~800-90B operation. The
+        oversampling rate \code{osr} is at or above the library minimum and is fixed
+        per operational environment by the entropy assessment below.
+  \item \emph{Seed delivery.} The callback fills each seed block with
+        \code{jent\_read\_entropy()}, under the existing seed mutex because a collector
+        is not thread-safe. \code{jent\_read\_entropy\_safe()} is not used: it
+        reallocates the collector with a higher oversampling rate after a failure,
+        which upstream states is not allowed under SP~800-90B. Any negative return
+        latches the seed path failed.
+  \item \emph{Health tests.} Two layers apply. The library tests the raw timing samples
+        internally; the Lightrider RCT (cutoff 4) and APT (13/512) tests and the
+        1024-sample startup test then run on the conditioned output exactly as they do
+        for RDSEED. A failure in either layer is permanent until the agent restarts.
+  \item \emph{Reporting.} \code{rbg\_construction} reads ``SP 800-90B entropy source
+        (CPU Jitter RNG) seeding the module's SP 800-90A Hash\_DRBG directly'';
+        \code{hardware\_source} is \code{false}, because no dedicated entropy hardware
+        is involved; \code{esv\_certified:\ false} and
+        \code{security\_strength\_claim:\ none} are unchanged. The banner and CLI label
+        is ``CPU jitter (health-tested)''. The library version is added to the build
+        record and the CBOM entropy item.
+\end{itemize}
+
+\textbf{Certification position.} Unchanged: no ESV certificate is claimed. Upstream
+publishes an SP~800-90B assessment of the Jitter RNG, and other vendors hold ESV
+certificates for entropy sources built on it, but an ESV certificate is bound to the
+vendor, version, and operational environment it names and does not transfer to Veloce.
+Under legacy IG~9.3.A the Jitter RNG is a documented, health-tested external seed
+source in the same position as RDSEED.
+
+\textbf{Limits.} The Jitter RNG needs a high-resolution counter; upstream reads the
+native counter on x86-64 and aarch64 and supports Linux, Windows, and macOS. A
+hypervisor that traps or emulates the counter lowers the entropy of the timing samples,
+so each virtualized operational environment (the Azure Hyper-V environment in
+particular) is measured before \code{jitter} is offered there. The source is slow
+compared with RDSEED; the DRBG draws one 64-byte seed per instantiation or reseed, so
+the acceptance measure is seed latency, not throughput.
+
+\textbf{Acceptance.} Gate G1 runs with \code{VELOCE\_ENTROPY\_SOURCE=jitter} on every
+platform that offers the source: reporting without over-claim, induced library and
+Lightrider health-test failures (fail-closed verified), startup refusal when the
+library reports no usable timer, and seed latency. Raw timing samples are recorded with
+the upstream recording tools on each operational environment and assessed with the NIST
+SP~800-90B tools; the resulting min-entropy estimate sets \code{osr}.
+
+\textbf{Touchpoints.} \code{agent/src/fips\_core.cpp} (a third \code{SeedSource} value,
+\code{acquireSeed}, \code{setSeedSource}, and the description strings);
+\code{agent/CMakeLists.txt} and \code{agent/Makefile}; \code{scripts/gen\_config.py}
+and the platform launchers (accepted values and defaults); the CLI and desktop entropy
+labels; \code{tests/test\_gate\_g1\_agent.py} and \code{tests/conftest.py};
+\code{scripts/build\_fips.sh} (build-record \code{entropy\_source} string);
+\code{THIRD\_PARTY\_NOTICES.md}.
 
 \subsection{FIPS module integration}
 \begin{itemize}
@@ -729,7 +1098,8 @@ drawing all randomness from the FIPS DRBG via the \code{*WithRandom} APIs.
 \begin{itemize}
   \item Validation status reports each fact separately (no generic \code{FIPS=True}):
         module validated + cert number; \code{entropy\_esv\_certified:\ false} +
-        \code{entropy\_verified\_local:\ true}; PQC algorithm
+        \code{source\_kind}, \code{rbg\_construction},
+        \code{security\_strength\_claim:\ none}; PQC algorithm
         and its validation status; \code{pqc\_inside\_fips\_boundary:\ false}; OE;
         self-test results. Values come from the installed module, never hardcoded.
   \item \dep{Track wolfSSL's FIPS v7 ``PQ-FS'' submission (boundary wrappers for ML-KEM,
@@ -741,7 +1111,7 @@ drawing all randomness from the FIPS DRBG via the \code{*WithRandom} APIs.
         \open{Choose ACVTS scope and lab.}
 \end{itemize}
 
-\subsection{Hybrid TLS 1.3}
+\subsection{Hybrid TLS 1.3}\label{sec:tls}
 Sample client and server negotiate a wolfSSL-supported hybrid group. Candidates:
 \code{X25519MLKEM768} (default), \code{SecP256r1MLKEM768}, \code{SecP384r1MLKEM1024}.
 The public API accepts a \emph{policy profile}, never raw algorithm strings:
@@ -806,7 +1176,9 @@ DRBG algorithm and reseed id, and a nanosecond timestamp; \code{raw\_entropy\_st
 is always false. Authentication is a per-device Bearer API key issued by the
 \code{ems-admin} control plane; entitlement tiers (Free/Pro/Enterprise) gate the pools
 (\code{pool\_fastest}, \code{pool\_highest\_quality}, \code{pool\_quantum\_verified}).
-The agent is the only Veloce component that opens the connection, verifies the receipt
+A key the control plane refuses is answered with HTTP~401; a request without a key
+receives the Free grant. The agent is the only Veloce component that draws entropy: it
+opens the connection, verifies the receipt
 signature against the pinned EMS public key, and enforces freshness before any use.
 mTLS device enrollment remains the target transport hardening once EMS supports it.
 Policies accepted by the service are \code{fastest\_available} (Free tier),
@@ -854,8 +1226,8 @@ QPU-derived entropy.
 \label{sec:entropy-ui}
 
 The Veloce Desktop application (\code{desktop/}, a local web UI served only on
-\code{127.0.0.1} and backed exclusively by the SDK/IPC --- it never touches wolfCrypt)
-gains an \textbf{Entropy} page beside the existing security dashboard and qSearch pages.
+\code{127.0.0.1}; it reaches the agent through the Veloce CLI over IPC and never loads
+wolfCrypt) has an \textbf{Entropy} page beside the security dashboard and qSearch pages.
 The page has exactly two jobs:
 
 \begin{enumerate}
@@ -869,9 +1241,11 @@ The page has exactly two jobs:
         signature status, freshness age, bytes per tick). Raw entropy values are never
         displayed or exposed.
   \item \textbf{One switch: cloud EMS on/off.} A single toggle wired to
-        \code{set\_entropy\_mixin(...)} plus an endpoint/API-key field (stored in the
-        agent config, not the browser). Turning it on never changes the FIPS story ---
-        the panel states in fixed text that cloud entropy is additional input with zero
+        \code{set\_entropy\_mixin(...)}. The page has no key field: the API key is
+        entered once on the qSearch page (Section~\ref{sec:apikey}) and reaches the
+        agent configuration as \code{ems.api\_key}, never the browser storage. Turning
+        the switch on does not change the FIPS position:
+        the panel states in fixed text that cloud entropy is extra input with zero
         credited entropy and that the local provider remains the sole seed. Turning it
         off is immediate and is the default state. The toggle state is mirrored in
         \code{health()}, \code{validation\_status()}, and the CBOM
@@ -882,6 +1256,54 @@ Acceptance (G3): the page renders correct specs with EMS disabled and no network
 traffic; enabling the toggle starts authenticated fetches and updates the receipt
 summary; killing EMS mid-session flips the mix-in status to \code{stale/skipped} while
 all local crypto continues; the toggle round-trips through config restart.
+
+\subsection{Desktop UI: key-exchange page (addition specified 2026-11-27)}
+\label{sec:kex-ui}
+
+Veloce Desktop has a \textbf{Key exchange} page that runs one ML-KEM-768 (FIPS~203) key
+exchange between two local parties and shows each step. It needs the agent and the PQC
+provider; it needs no API key.
+
+\textbf{CLI command.} \code{veloce -{}-json kex-demo} performs the exchange through the
+existing agent operations and prints one JSON object (format
+\code{veloce-kex-demo/1}):
+\begin{enumerate}
+  \item Party A: \code{mlkem\_generate\_keypair}. The private key stays in the agent
+        behind an opaque handle.
+  \item Party B: \code{mlkem\_encapsulate} against the public key of party A, giving a
+        ciphertext and a shared secret.
+  \item Party A: \code{mlkem\_decapsulate} of that ciphertext, giving its shared secret.
+  \item Tamper check: \code{mlkem\_decapsulate} of the ciphertext with one bit flipped.
+        FIPS~203 implicit rejection returns an unrelated value.
+  \item \code{release\_key} zeroizes the private key.
+\end{enumerate}
+The object carries, per step, the party, the operation, the IPC round-trip time in
+microseconds, the byte lengths (public key 1184, ciphertext 1088, shared secret 32),
+and SHA-256 fingerprints; and \code{secrets\_match}, \code{tamper\_rejected}, and
+\code{key\_released}. No public key, ciphertext, shared secret, or key handle is
+printed. The command exits with status 1 when the agent is unreachable, when an
+operation fails, when the secrets differ, or when the tampered ciphertext yields the
+secret.
+
+\textbf{Page.} \code{POST /api/kex/run} returns the transcript and the context
+(approved mode, entropy source kind and health, \code{pqc\_inside\_fips\_boundary}). The
+page shows the two parties side by side, the two messages that cross the channel
+(public key, ciphertext) between them, and reveals the steps in order: key pair, public
+key sent, encapsulation, ciphertext sent, decapsulation. It then states the result
+(match or mismatch, by fingerprint), the tamper check, the total time of steps 1 to 3,
+the randomness source, and the transcript table. A fixed boundary statement reports
+that ML-KEM is provided beside the FIPS~140-3 boundary of certificate \#4718
+(Section~\ref{sec:pqc-boundary}).
+
+\textbf{Limits.} The page demonstrates the KEM; it does not run a TLS handshake or
+encrypt a payload, and both parties share one agent. The two-host procedure is
+Appendix~\ref{app:twohost}; hybrid TLS~1.3 is Section~\ref{sec:tls}. In a
+discovery-only package (no agent) the page states that the runtime is not packaged and
+the button is disabled.
+
+Acceptance (G3): equal fingerprints on both sides with the FIPS~203 sizes; the tampered
+ciphertext does not yield the secret; the transcript contains fingerprints only; the
+command fails closed without an agent.
 
 % =====================================================================
 \section{APIs and Deliverables}\label{sec:api}
@@ -910,13 +1332,22 @@ Private keys never cross the IPC channel: key APIs return a public key plus an o
 \code{private\_key\_handle}. The implementation adds
 \code{mldsa\_generate\_keypair()} (required to exercise signing) and the housekeeping
 operation \code{release\_key()} for agent-side zeroization. V1 also adds
-\code{set\_entropy\_mixin()} / mix-in status inside
+\code{set\_entropy\_mixin()}, \code{set\_ems\_mode()}, and the mix-in status inside
 \code{list\_entropy\_providers()}.
+
+CLI commands (\code{veloce [-{}-quiet|-{}-json] <command>}): \code{status}, \code{version},
+\code{validation}, \code{self-test}, \code{providers}, \code{entropy},
+\code{mixin on|off}, \code{ems on|off}, \code{policies}, \code{cbom [cyclonedx]},
+\code{diag}, \code{kex-demo} (Section~\ref{sec:kex-ui}), \code{scan <path>},
+\code{system-scan}. qSearch modes: \code{scan}, \code{system}, \code{auto}
+(Section~\ref{sec:qsearch-auto}).
 
 \subsection{Deliverables checklist}
 Python wheel (\code{veloce\_pqc-<ver>-py3-none-any.whl}); native agent; wolfCrypt shared
-library/DLL; qSearch binary; Veloce Desktop application (security dashboard, qSearch,
-entropy page per Section~\ref{sec:entropy-ui}); Windows MSI (Authenticode-signed,
+library/DLL; qSearch binary; Veloce Desktop application (security dashboard; qSearch
+with the API key and automatic discovery per Sections~\ref{sec:qsearch-auto}
+and~\ref{sec:apikey}; entropy page per Section~\ref{sec:entropy-ui}; key-exchange page
+per Section~\ref{sec:kex-ui}); Windows MSI (Authenticode-signed,
 service registration, named-pipe ACLs, EMS-disabled default config,
 upgrade/repair/uninstall) and Linux
 deb/rpm (systemd unit, socket permissions); CLI; API reference; architecture document;
@@ -929,7 +1360,8 @@ assets (logo artwork + ASCII banner, Section~\ref{sec:branding}).
 \subsection{Client installation experience}\label{sec:install-ux}
 
 A client must reach a working, verified state in one action per platform, with no
-compiler, no configuration file, and no cloud dependency:
+compiler and no configuration file. The crypto core needs no cloud connection; qSearch
+in the desktop needs one, once, to activate the API key:
 
 \begin{itemize}
   \item \textbf{Windows:} one Authenticode-signed MSI installs the agent service
@@ -944,14 +1376,17 @@ compiler, no configuration file, and no cloud dependency:
 
 First run always shows the same three facts, from live status only: FIPS module
 (cert \#4718 + self-test result), entropy (local provider verified, fail-closed), and
-PQC provider (beside boundary). Enabling EMS cloud support is one action from the
+PQC provider (beside boundary). The qSearch page asks for the Lightrider API key on
+first use; after activation discovery starts by itself and the CBOM view fills without
+further action (Sections~\ref{sec:qsearch-auto} and~\ref{sec:apikey}). Enabling EMS
+cloud entropy is one action from the
 desktop app's entropy page (Section~\ref{sec:entropy-ui}) or one config line; it is
-never required for any local function. Every install is reproducible from the release
+never required for a function of the crypto core. Every install is reproducible from the release
 manifest: each artifact carries SHA-256 checksums, the SBOM/CBOM, tested OS/CPU, and
-gate report (Section~7.3), and the build recipes in Appendix~\ref{app:build} regenerate
+gate report (Section~\ref{sec:layout}), and the build recipes in Appendix~\ref{app:build} regenerate
 byte-comparable libraries from the same bundle and flags.
 
-\subsection{Platform-separated development and release layout}
+\subsection{Platform-separated development and release layout}\label{sec:layout}
 All operating systems remain in one repository and share protocol, algorithm, report,
 and conformance-test definitions. OS-specific code is isolated behind transport, library
 loader, service, system-discovery, and packaging interfaces; platform conditionals must
@@ -999,7 +1434,7 @@ __   _____ _    ___   ___ ___
  \ V /| _|| |_| (_) | (__| _|
   \_/ |___|____\___/ \___|___|
 Lightrider Inc -- Veloce PQC SDK v<version>
-FIPS 140-3 #4718 | entropy: verified (local) | approved mode: on
+FIPS 140-3 #4718 | entropy: RDSEED (health-tested) | approved mode: on
 \end{verbatim}
 \end{quote}
 
@@ -1051,12 +1486,21 @@ Service identity & Windows service \code{VelocePqcAgent} under
   low-privilege user, \code{ProtectSystem=strict}. \dep{Confirm service-account choice
   against wolfSSL operational-environment requirements.} \\
 Certificates reported & FIPS 140-3 cert \#4718 (module v5.2.1), bound to its exact OE;
-  entropy reported as \code{entropy\_esv\_certified:\ false},
-  \code{entropy\_verified\_local:\ true} (no ESV certificate exists for this module);
-  surfaced in validation status and CBOM. \\
+  entropy reported as \code{esv\_certified:\ false} with \code{source\_kind},
+  \code{rbg\_construction}, and \code{security\_strength\_claim:\ none} (no ESV
+  certificate exists for this module); surfaced in validation status and CBOM. \\
 Data hygiene & Diagnostic bundles are redaction-tested; CBOM output contains metadata
   only: never keys, seeds, passwords, tokens, or customer plaintext (mirrors the CBOM
   workbook rule). \\
+API key custody & The Lightrider API key is stored in \code{license.json} in the
+  per-user state directory (mode 0600; on Windows the per-user profile ACL applies). It
+  is sent only to the EMS endpoint, as a Bearer header over TLS with the ISRG Root X1
+  anchor pinned. The local API and the page receive a key hint, never the key. The
+  desktop server binds to \code{127.0.0.1} on a random port and requires a per-launch
+  token on every API request (Section~\ref{sec:apikey}). \\
+Key-exchange display & The key-exchange page and \code{veloce kex-demo} output byte
+  lengths, timings, and SHA-256 fingerprints only; the private key stays behind its
+  handle and is released after the run (Section~\ref{sec:kex-ui}). \\
 Supply chain & Licensed wolfSSL source confined to a restricted private repo
   (\code{vendor/}); reproducible FIPS builds; signed installers; SBOM per release;
   qSearch collector licenses vetted (Apache-2.0/MIT/BSD). \\
@@ -1120,7 +1564,10 @@ terms.
 % =====================================================================
 \section{Test Gates and Acceptance}\label{sec:gates}
 
-Release is gate-based: V1 does not ship until every gate passes on both platforms.
+Release is gate-based. A full-runtime release for a platform requires every gate group
+to pass on that platform. A discovery-only desktop package (no agent and no FIPS module;
+Section~\ref{sec:layout}) requires the qSearch, desktop, and packaging gate groups and
+carries no validation claim. The battery is \code{bash scripts/run\_gates.sh}.
 
 \begin{small}
 \begin{tabularx}{\textwidth}{@{}lL@{}}
@@ -1132,7 +1579,9 @@ FIPS \& entropy & wolfCrypt test suite; startup + conditional self-tests; Lightr
   (RDSEED direct or explicitly labelled OS DRBG chain, no over-claim); induced
   entropy-failure and reseed-failure tests (fail-closed verified: DRBG refuses to
   instantiate/reseed on callback error); seed-path proof (strace/ETW evidence that seeds
-  flow through the registered callback); DRBG continuous-test behavior. \\
+  flow through the registered callback); DRBG continuous-test behavior. Once the CPU
+  Jitter RNG source is implemented, the same battery runs with
+  \code{entropy.source:\ jitter} (Section~\ref{sec:jitter}). \\
 PQC & ML-KEM keygen/encap/decap and ML-DSA sign/verify known-answer tests; fault-harden
   builds; negative tests (corrupted ciphertext/signature). \\
 TLS & Hybrid TLS 1.3 client/server interop; negotiated-group reporting; certificate
@@ -1146,7 +1595,18 @@ EMS & Zero network traffic when disabled; telemetry allow-list enforcement when 
 qSearch & Controlled sample environments containing known RSA, ECDH, ECDSA, DH, ML-KEM,
   ML-DSA implementations: expected detections found; false positives and blind spots
   explicitly reported; CBOM accuracy vs.\ ground truth; CycloneDX schema validation;
-  offline-mode run. \\
+  offline-mode run. Evaluation: priority and replacement per planted finding; totals
+  consistent with the findings; component order equal to evaluation order; Lightrider
+  values only in \code{properties}; automatic mode produces one report for host plus
+  folders (Section~\ref{sec:qsearch-auto}). \\
+Desktop & API key: answer table against a TLS mock; pinned trust anchor; no network
+  request without a stored key; refused or unchecked keys not stored; state table;
+  revocation on 401; key absent from API responses (Section~\ref{sec:apikey}).
+  Automatic discovery: a run starts with no user action and fills the CBOM view; the
+  previous report is shown at relaunch; a foreign directory is never replaced. Key
+  exchange: matching fingerprints with FIPS~203 sizes, tamper rejection, fingerprints
+  only, fail-closed without an agent (Section~\ref{sec:kex-ui}). Page contract: every
+  element the script uses exists; no inline script or style. \\
 Packaging \& perf & MSI install/upgrade/repair/uninstall; deb/rpm equivalents;
   config preserved across upgrades; performance and memory benchmarks published. \\
 \bottomrule
@@ -1157,8 +1617,10 @@ Packaging \& perf & MSI install/upgrade/repair/uninstall; deb/rpm equivalents;
 wolfCrypt loaded dynamically; the verified Lightrider seed callback seeds the DRBG
 (proven, not assumed); hybrid TLS works client/server;
 full local operation with EMS disabled; EMS enable exposes no secrets; entropy specs and
-the EMS toggle work in the desktop UI; validation status
-accurate per-item; CBOM export automatic; installers produce securely configured
+the EMS toggle work in the desktop UI; qSearch in the desktop is locked without an
+accepted Lightrider API key and, with one, runs automatically and shows the CBOM with
+its evaluation; the key-exchange page completes an ML-KEM-768 exchange; validation
+status accurate per-item; CBOM export automatic; installers produce securely configured
 services; all gates green.
 
 % =====================================================================
@@ -1188,13 +1650,17 @@ S1 & Entropy + core & Agent skeleton (Linux daemon + Windows
   tests on both OSes.} \\
 S2 & qSearch & Rust engine + finding schema; source/dependency/
   certificate collectors; Zeek/PCAP pipeline (Linux native, Windows capture);
-  classification + CBOM (JSON/CSV/CycloneDX); sample-environment accuracy runs.
+  classification + CBOM (JSON/CSV/CycloneDX); evaluation and automatic mode
+  (Section~\ref{sec:qsearch-auto}); sample-environment accuracy runs.
   \emph{Gate G2: qSearch detects all planted crypto in the controlled environments and
   reports false positives/blind spots.} (Parallel to S1.) \\
 S3 & TLS + EMS & Hybrid TLS 1.3 samples + interop; Python SDK
   surface complete; CLI; EMS entropy client against the \code{ems-egress} contract
   (\code{/v1/entropy/request}, receipt verification) + telemetry; cloud-entropy mix-in;
-  desktop entropy page (specs + EMS toggle, Section~\ref{sec:entropy-ui});
+  desktop entropy page (specs + EMS toggle, Section~\ref{sec:entropy-ui}); desktop
+  qSearch page with the API key and automatic discovery
+  (Sections~\ref{sec:qsearch-auto}, \ref{sec:apikey}); key-exchange page and
+  \code{veloce kex-demo} (Section~\ref{sec:kex-ui});
   zero-traffic verification. \emph{Gate G3: TLS + EMS gate groups green.} \\
 S4 & Harden \& ship & Full security test battery (IPC, DLL, zeroization,
   redaction); packaging (MSI, deb/rpm, wheel); docs set; performance report;
@@ -1219,15 +1685,20 @@ exit gate.
 \code{ipc/} & \S\ref{sec:arch} IPC protocol; \S\ref{sec:security} channel ACLs & G1 \\
 \code{agent/} & \S\ref{sec:core} entropy pipeline, FIPS integration, PQC provider;
   \S\ref{sec:security} key custody, loading, service identity & G1 \\
-\code{qsearch/} & \S\ref{sec:qsearch} collectors, finding format, outputs & G2 \\
+\code{qsearch/} & \S\ref{sec:qsearch} collectors, finding format, outputs;
+  \S\ref{sec:qsearch-auto} evaluation (\code{src/evaluation.rs}) and automatic mode & G2 \\
 \code{cbom/} & \S\ref{sec:qsearch} output formats; Appendix~\ref{app:cbom} field
   mapping & G2 \\
 \code{python/} & \S\ref{sec:api} API surface; \S\ref{sec:ems} EMS controls & G3 \\
-\code{cli/} & \S\ref{sec:api} operator commands; \S\ref{sec:branding} banner & G3 \\
-\code{desktop/} & \S\ref{sec:entropy-ui} entropy specs + EMS toggle;
-  \S\ref{sec:install-ux} first-run experience & G3 \\
+\code{cli/} & \S\ref{sec:api} operator commands; \S\ref{sec:kex-ui}
+  \code{kex-demo}; \S\ref{sec:branding} banner & G3 \\
+\code{desktop/} & \S\ref{sec:apikey} API key; \S\ref{sec:qsearch-auto} automatic
+  discovery and CBOM view; \S\ref{sec:entropy-ui} entropy specs + EMS toggle;
+  \S\ref{sec:kex-ui} key-exchange page; \S\ref{sec:install-ux} first-run experience & G3 \\
 \code{examples/} & \S\ref{sec:core} hybrid TLS 1.3 client/server & G3 \\
-\code{tests/} & \S\ref{sec:gates} gate definitions & G0--G4 \\
+\code{tests/} & \S\ref{sec:gates} gate definitions; \code{test\_desktop.py} (API key,
+  automatic discovery), \code{test\_gate\_g2\_qsearch.py} (evaluation, automatic mode),
+  \code{test\_gate\_g3\_kex.py} (key exchange) & G0--G4 \\
 \code{installer/} & \S\ref{sec:api} packaging; \S\ref{sec:security} secure defaults & G4 \\
 \code{assets/branding/} & \S\ref{sec:branding} logo + banner assets & G4 \\
 \code{docs/} & \S\ref{sec:api} documentation deliverables & G4 \\
@@ -1237,10 +1708,15 @@ exit gate.
 \end{tabularx}
 \end{small}
 
+Specified and awaiting release assignment: the CPU Jitter RNG seed source
+(Section~\ref{sec:jitter}). Specified and awaiting the platform: the signed entitlement
+that replaces the one-byte key check (Section~\ref{sec:apikey}).
+
 Post-V1 roadmap: wolfSSL FIPS v7 migration (PQC inside boundary); IDQ Quantis QRNG as
 alternate local seed source (Quantum Light); Quantropi QiSpace SEQUR entropy as the
 EMS upstream, delivered over the mix-in channel; QPU-derived cloud entropy;
-macOS; multi-source entropy pooling; qSearch remediation orchestration.
+a validated macOS operational environment; multi-source entropy pooling; qSearch
+remediation orchestration.
 
 % =====================================================================
 \section{Risks and Open Items}\label{sec:risks}
@@ -1259,7 +1735,7 @@ EMS \code{ems-egress} stream handler does not compile at platform HEAD
   (\code{stream.rs} lines 59/65 textually corrupted) & certain & L & Platform team fixes
   before S3 EMS integration; Veloce's request/response path
   (\code{/v1/entropy/request}) is unaffected; mix-in fail-safe covers outages anyway. \\
-PQC outside FIPS boundary until v7 & certain & M & Honest per-item status reporting
+PQC outside FIPS boundary until v7 & certain & M & Per-item status reporting
   (already the documented design); ACVTS algorithm evidence; v7 migration path built into
   the provider interface. \\
 PQC implementation defects (cf.\ CVE-2026-6330, ML-KEM ARM64 ciphertext-comparison flaw)
@@ -1274,14 +1750,30 @@ wolfSSL \S3 compete clause: Veloce could be read as a ``cryptography library'' &
 Collector licensing (GPL) blocks bundling & M & M & Legal review at S0; adapters keep
   collectors replaceable; bring-your-own-collector fallback. \\
 OS kernel entropy quality is asserted by the OS, not ESV-certified & certain & M &
-  Honest reporting (\code{entropy\_esv\_certified:\ false}); legacy IG~9.3.A position on
+  Reported as \code{entropy\_esv\_certified:\ false}; legacy IG~9.3.A position on
   record; Lightrider RCT/APT verification on every block; QRNG + v5.2.4/v6 ESV-backed
   modules on the roadmap when certified. \\
+CPU Jitter RNG entropy degrades where a hypervisor traps or emulates the timestamp
+  counter & M & M & Library startup and continuous health tests, fail-closed; raw-sample
+  SP~800-90B assessment per operational environment before \code{jitter} is offered
+  there; \code{rdseed} stays the x86-64 default (Section~\ref{sec:jitter}). \\
 DRBG throughput insufficient for high-rate workloads & M & M & Per-thread DRBG
   instances (reseeds amortized); measure at the S1 baseline; QRNG roadmap as high-rate
   alternative. \\
 Federal CBOM minimum elements published mid-project & M & L & Versioned CBOM schema
   module; workbook already flags mandatory update on issuance. \\
+The API-key check runs in client code published as source and can be removed &
+  certain & M & Capabilities that must be enforced are served and authorized by the
+  EMS with the same key; the desktop check is an entitlement signal
+  (Section~\ref{sec:apikey}). \\
+The EMS has no entitlement endpoint; the key check is a one-byte authenticated draw,
+  and the EMS accepts any key while its control plane is unreachable & M & L & Daily
+  re-check; a 401 answer locks qSearch at once; the signed entitlement is the target
+  contract (Section~\ref{sec:apikey}). \\
+The key-exchange page and the discovery-only packages: Windows and macOS packages
+  without the agent cannot run the exchange & certain & L & The page states that the
+  runtime is not packaged; the exchange ships with each full-runtime package
+  (Section~\ref{sec:kex-ui}). \\
 Zeek-on-Windows immaturity & certain & L & Documented capture-and-forward design
   (TShark/Npcap $\rightarrow$ Linux/WSL sensor); native Windows analysis revisited post-V1. \\
 \bottomrule
@@ -1379,6 +1871,12 @@ Additional SDK-only CBOM fields (JSON/CSV export): agent version, wolfCrypt DLL/
 SHA-256, EMS enabled/disabled, cloud-entropy mix-in state, installation and last-verified
 timestamps.
 
+qSearch evaluation fields (\code{findings.json}, \code{evaluation.json}, and the
+CycloneDX \code{properties}; Section~\ref{sec:qsearch-auto}): migration priority,
+recommended replacement, occurrence count, services, and collector. The workbook
+\emph{Remediation Required?} column is ``Yes'' for high-risk quantum-vulnerable
+findings (P1 and P2) and ``Review'' for P3.
+
 \section{References}\label{app:refs}
 
 \begin{small}
@@ -1416,6 +1914,13 @@ timestamps.
   \item Minimus, \emph{From SBOM to CBOM} and \emph{How to Use CBOMs in Containerized
         Environments} (industry perspective).
   \item Light Rider CBOM Starter Template (\code{Light\_Rider\_CBOM\_Template\_Updated.xlsx}).
+  \item CycloneDX 1.6 JSON schema (\code{bom-1.6.schema.json}, checked 2026-11-27):
+        \url{https://github.com/CycloneDX/specification}.
+  \item S.~M\"uller, CPU Jitter RNG (checked 2026-11-18). Library:\\
+        \url{https://github.com/smuellerDD/jitterentropy-library}.\\
+        Linux daemon: \url{https://github.com/smuellerDD/jitterentropy-rngd}.\\
+        Design and SP~800-90B assessment documentation:
+        \url{https://www.chronox.de/jent/}.
 \end{enumerate}
 \end{small}
 
