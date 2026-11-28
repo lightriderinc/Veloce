@@ -57,7 +57,7 @@ EMS.
   shows the reports under `Documents/Veloce Reports/automatic`.
 - **Key exchange**: runs an ML-KEM-768 key exchange when the Veloce FIPS
   runtime is installed; discovery-only downloads show it as unavailable.
-- **Security dashboard** and **Entropy**: live data appears only when the
+- **Dashboard**: live data appears only when the
   Veloce FIPS runtime is installed. Release downloads are discovery-only and
   show `Agent unavailable` and `No live data`; that is expected.
 

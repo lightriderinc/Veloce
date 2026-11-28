@@ -43,9 +43,8 @@ function setValueState(id, state) {
 }
 
 const PAGE_TITLES = {
-  dashboard: "Security dashboard",
-  qsearch: "qSearch discovery",
-  entropy: "Entropy streaming",
+  dashboard: "Dashboard",
+  qsearch: "qSearch",
   kex: "Key exchange",
 };
 
@@ -105,7 +104,7 @@ function renderFips(snapshot) {
   const entropy = status.entropy || {};
   setText("entropy-value", snapshot.live ? (entropy.healthy ? "HEALTHY" : "FAILED") : "NO LIVE DATA");
   setValueState("entropy-value", snapshot.live ? (entropy.healthy ? "good" : "bad") : "warn");
-  setText("entropy-detail", entropy.source || record.entropy_source || "Entropy record unavailable");
+  setText("entropy-detail", snapshot.live ? (entropy.healthy ? "Health tests passing" : "Health tests failed") : "Requires the native agent");
 
   const pqcOk = status.pqc_provider && String(status.pqc_provider).includes("passed");
   setText("pqc-value", snapshot.live ? (pqcOk ? "PASSED" : "UNAVAILABLE") : "NO LIVE DATA");
@@ -117,18 +116,19 @@ function renderFips(snapshot) {
   validationList.replaceChildren();
   setText("validation-source", snapshot.live ? "Live agent evidence" : "Recorded metadata only");
   if (items.length) {
-    items.forEach((item) => {
-      let state = "";
-      if (item.item === "fips_module") state = item.status_code === 0 && item.sha256_verified_before_load ? "good" : "bad";
-      if (item.item === "entropy_source") state = String(item.health || "").startsWith("RCT") ? "good" : "bad";
-      if (item.item === "pqc_provider") state = item.self_test === "passed" ? "good" : "bad";
-      renderValidationItem(validationList, item.name || String(item.item || "Validation item").replaceAll("_", " "),
-        item.self_tests || item.health || item.validation || item.note || item.state,
-        item.sha256 || item.certificate || "", state);
-    });
+    // One short line per check; hashes and environment are in the Module panel.
+    const find = (name) => items.find((i) => i.item === name);
+    const check = (title, ok, pass, fail) => renderValidationItem(validationList, title, ok ? pass : fail, "", ok ? "good" : "bad");
+    const mod = find("fips_module");
+    const ent = find("entropy_source");
+    const pqc = find("pqc_provider");
+    if (mod) check("FIPS 140-3 module", mod.status_code === 0 && mod.sha256_verified_before_load, "Hash verified, self-tests passed", "Hash or self-test failure");
+    if (ent) check("Entropy source", String(ent.health || "").startsWith("RCT"), "Health tests passing", "Health tests failed");
+    if (pqc) check("PQC provider", pqc.self_test === "passed", "Self-test passed", "Self-test failed");
+    if (find("operational_environment")) renderValidationItem(validationList, "Operating environment", "Compare with the tested list of certificate #4718", "", "");
   } else {
     renderValidationItem(validationList, "Native agent not connected",
-      "Install and start the platform-native Veloce runtime to obtain live self-test, entropy, hash, and approved-mode evidence.", "", "");
+      "Start the Veloce runtime to obtain live evidence.", "", "");
     if (record.fips_certificate) {
       renderValidationItem(validationList, "Packaged module record",
         `${record.source_version || "wolfCrypt"}; this record alone does not establish live approved mode.`,
@@ -138,18 +138,17 @@ function renderFips(snapshot) {
 
   const recordList = byId("module-record");
   recordList.replaceChildren();
-  addRecordRow(recordList, "Certificate", certificate);
-  addRecordRow(recordList, "Module version", moduleVersion);
   addRecordRow(recordList, "Library", record.library || (items.find((i) => i.item === "fips_module") || {}).library);
   addRecordRow(recordList, "SHA-256", record.sha256 || (items.find((i) => i.item === "fips_module") || {}).sha256);
   addRecordRow(recordList, "Environment", record.operating_environment || "Live platform record unavailable");
-  addRecordRow(recordList, "PQC boundary", (snapshot.pqc_record || {}).pqc_inside_fips_boundary === true ? "Inside" : "Outside FIPS v5 boundary");
+  addRecordRow(recordList, "PQC boundary", (snapshot.pqc_record || {}).pqc_inside_fips_boundary === true ? "Inside the FIPS boundary" : "Outside the FIPS boundary of certificate #4718");
 }
 
 async function refreshFips() {
   byId("refresh-fips").disabled = true;
   try {
     renderFips(await api("/api/fips"));
+    await refreshCloud();
   } catch (error) {
     showToast(error.message);
   } finally {
@@ -174,11 +173,6 @@ async function runSelfTests() {
   }
 }
 
-function formatSeedTime(unixSeconds) {
-  if (!unixSeconds || unixSeconds <= 0) return "—";
-  return new Date(unixSeconds * 1000).toLocaleTimeString();
-}
-
 function formatAge(unixSeconds) {
   if (!unixSeconds || unixSeconds <= 0) return "";
   const seconds = Math.max(0, Math.round(Date.now() / 1000 - unixSeconds));
@@ -194,119 +188,29 @@ function setFlowState(id, label, state) {
   if (state) element.classList.add(state);
 }
 
-function renderEntropy(snapshot) {
-  setText("entropy-message", snapshot.live
-    ? "Live view of the randomness that protects your keys."
-    : snapshot.message);
-  const providers = snapshot.providers || [];
-  const local = providers.find((p) => p.name === "lightrider-local") || {};
-  const cloud = providers.find((p) => p.name === "cloud-entropy-mixin") || {};
+// Cloud entropy switch (dashboard): one state line, no source detail.
+function renderCloud(snapshot) {
+  const cloud = (snapshot.providers || []).find((p) => p.name === "cloud-entropy-mixin") || {};
   const live = snapshot.live === true;
-  const healthy = live && local.health === "ok";
-  const hardware = local.hardware_source === true;
-  const blocks = Number(local.seed_blocks_verified || 0);
-  const failures = Number(local.seed_health_failures || 0);
-
-  // Flow diagram: plain words, one state per step.
-  if (!live) {
-    ["flow-source-state", "flow-health-state", "flow-drbg-state", "flow-keys-state"].forEach((id) => setFlowState(id, "No live data", "warn"));
-  } else if (!healthy) {
-    setFlowState("flow-source-state", hardware ? "Problem" : "OS fallback", "bad");
-    setFlowState("flow-health-state", failures > 0 ? "Failed" : "Stopped", "bad");
-    setFlowState("flow-drbg-state", "Stopped", "bad");
-    setFlowState("flow-keys-state", "Refused", "bad");
-  } else {
-    setFlowState("flow-source-state", hardware ? "Ready" : "OS fallback", hardware ? "good" : "warn");
-    setFlowState("flow-health-state", "Passing", "good");
-    setFlowState("flow-drbg-state", "Ready", "good");
-    setFlowState("flow-keys-state", "Available", "good");
-  }
-  setText("flow-source-text", hardware || !live
-    ? "Random bits from this computer's processor"
-    : "Operating system randomness (no strength claim)");
-  setText("flow-health-text", live ? `${blocks} blocks checked, ${failures} failures` : "Every block is tested before use");
-  setText("flow-drbg-text", live && local.last_seed_unix ? `Last refreshed ${formatSeedTime(local.last_seed_unix)}` : "Certified generator, refreshed from the source");
-
-  // Metric cards.
-  setText("src-value", live ? (healthy ? (hardware ? "Ready" : "OS fallback") : "Problem") : "No live data");
-  setValueState("src-value", live ? (healthy ? (hardware ? "good" : "warn") : "bad") : "warn");
-  setText("src-detail", live ? (hardware ? "Processor hardware (RDSEED)" : "Operating system randomness, no strength claim") : "Awaiting live status");
-  setText("health-value", live ? (healthy ? "Passing" : "Failed") : "No live data");
-  setValueState("health-value", live ? (healthy ? "good" : "bad") : "warn");
-  setText("health-detail", live ? `${blocks} blocks checked · ${failures} failures` : "Blocks checked before use");
-  setText("drbg-value", live ? (healthy ? "Ready" : "Stopped") : "No live data");
-  setValueState("drbg-value", live ? (healthy ? "good" : "bad") : "warn");
-  setText("drbg-detail", live ? `Last refresh ${formatSeedTime(local.last_seed_unix)}` : "Last refresh time");
-
-  // Cloud entropy.
-  const emsEnabled = cloud.ems_mode === "enabled";
-  const mixinOn = cloud.state === "on";
+  const on = live && cloud.state === "on";
   const mixed = Number(cloud.packets_mixed || 0);
-  const rejected = Number(cloud.packets_rejected || 0);
-  let cloudLabel = "Off";
-  let cloudState = "off";
-  let cloudDetail = "Optional extra input";
-  if (live && mixinOn) {
-    if (mixed > 0 && !cloud.last_error) {
-      cloudLabel = "Connected"; cloudState = "good";
-      cloudDetail = `Last packet ${formatAge(cloud.last_mixin_unix)} · quality ${cloud.last_quality_score}`;
-    } else if (mixed > 0) {
-      cloudLabel = "Retrying"; cloudState = "warn";
-      cloudDetail = cloud.last_error;
-    } else if (cloud.last_error) {
-      cloudLabel = "Problem"; cloudState = "bad";
-      cloudDetail = cloud.last_error;
-    } else {
-      cloudLabel = "Connecting"; cloudState = "warn";
-      cloudDetail = "Waiting for the first packet";
-    }
-  }
-  setFlowState("flow-cloud-state", cloudLabel, cloudState);
-  setText("cloud-value", live ? cloudLabel : "No live data");
-  setValueState("cloud-value", live ? (cloudState === "off" ? "" : cloudState) : "warn");
-  setText("cloud-detail", live ? cloudDetail : "Optional extra input");
-
-  setText("mixin-state", mixinOn ? "on" : "off");
   const toggle = byId("mixin-toggle");
-  toggle.checked = mixinOn;
+  toggle.checked = on;
   toggle.disabled = !live;
-  setText("mixin-label", mixinOn ? "Cloud entropy on" : "Cloud entropy off");
-  const mixinRecord = byId("mixin-record");
-  mixinRecord.replaceChildren();
-  addRecordRow(mixinRecord, "Service", cloud.endpoint || "Lightrider EMS");
-  addRecordRow(mixinRecord, "Status", live ? (emsEnabled ? (mixinOn ? cloudLabel : "Connected, mix-in off") : "Off") : "No live data");
-  addRecordRow(mixinRecord, "Packets received", live ? String(mixed) : "");
-  addRecordRow(mixinRecord, "Packets rejected", live ? String(rejected) : "");
-  addRecordRow(mixinRecord, "Last packet", cloud.last_mixin_unix ? `${formatSeedTime(cloud.last_mixin_unix)} (${formatAge(cloud.last_mixin_unix)})` : "None yet");
-  addRecordRow(mixinRecord, "Quality score", mixed > 0 ? `${cloud.last_quality_score} / 100` : "");
-  addRecordRow(mixinRecord, "Verified with", cloud.verification_alg);
-  addRecordRow(mixinRecord, "Counts toward strength", "No. Extra input only; the hardware source stays the seed.");
-
-  // Technical details (for auditors), collapsed by default.
-  const specs = byId("entropy-specs");
-  specs.replaceChildren();
-  addRecordRow(specs, "Provider", local.name || "lightrider-local");
-  addRecordRow(specs, "Source kind", local.source_kind);
-  addRecordRow(specs, "Construction", local.rbg_construction);
-  addRecordRow(specs, "Health tests", local.health_tests);
-  addRecordRow(specs, "Generator", local.drbg);
-  addRecordRow(specs, "Bytes checked", live ? String(local.seed_bytes_verified) : "");
-  addRecordRow(specs, "Strength claim", local.security_strength_claim);
-  addRecordRow(specs, "ESV certified", local.esv_certified === false ? "No" : "");
-  addRecordRow(specs, "Cloud mixing method", cloud.mixing_method);
-  addRecordRow(specs, "Cloud policy", cloud.policy);
-  addRecordRow(specs, "Cloud interval", cloud.interval_s ? `${cloud.interval_s} s, ${cloud.packet_bytes} bytes` : "");
-  addRecordRow(specs, "Last verification", cloud.last_verification);
+  setText("mixin-label", on ? "Cloud entropy on" : "Cloud entropy off");
+  let detail = "Optional input from Lightrider EMS";
+  if (!live) detail = "Requires the native agent";
+  else if (on && cloud.last_error) detail = mixed > 0 ? `Retrying: ${cloud.last_error}` : `Problem: ${cloud.last_error}`;
+  else if (on && mixed > 0) detail = `Connected, last packet ${formatAge(cloud.last_mixin_unix)}`;
+  else if (on) detail = "Connecting";
+  setText("mixin-detail", detail);
 }
 
-async function refreshEntropy() {
-  byId("refresh-entropy").disabled = true;
+async function refreshCloud() {
   try {
-    renderEntropy(await api("/api/entropy"));
+    renderCloud(await api("/api/entropy"));
   } catch (error) {
     showToast(error.message);
-  } finally {
-    byId("refresh-entropy").disabled = false;
   }
 }
 
@@ -315,13 +219,13 @@ async function toggleMixin() {
   toggle.disabled = true;
   try {
     await api("/api/entropy/mixin", {method: "POST", body: JSON.stringify({enabled: toggle.checked})});
-    showToast(toggle.checked ? "Cloud entropy on. The first packet arrives within a few seconds." : "Cloud entropy off.", "success");
+    showToast(toggle.checked ? "Cloud entropy on." : "Cloud entropy off.", "success");
   } catch (error) {
     toggle.checked = !toggle.checked;
     showToast(error.message);
   } finally {
     toggle.disabled = false;
-    await refreshEntropy();
+    await refreshCloud();
   }
 }
 
@@ -352,26 +256,13 @@ function priorityCell(priority) {
   return chipCell(known ? priority : "—", `priority ${known ? priority.toLowerCase() : "none"}`);
 }
 
-function noteItem(title, detail, code) {
+function noteItem(title, detail) {
   const item = document.createElement("li");
   const heading = document.createElement("span"); heading.className = "note-title"; heading.textContent = title;
   item.append(heading);
   if (detail) { const text = document.createElement("span"); text.className = "note-detail"; text.textContent = detail; item.append(text); }
-  if (code) { const mono = document.createElement("span"); mono.className = "note-code"; mono.textContent = code; item.append(mono); }
   return item;
 }
-
-const REPORT_FILE_NOTES = {
-  "findings.json": "Canonical findings",
-  "findings.csv": "Tabular findings",
-  "cbom.cdx.json": "CycloneDX 1.6 CBOM",
-  "evaluation.json": "Assets, priorities and readiness",
-  "m2302-inventory.json": "OMB M-23-02 inventory",
-  "executive-summary.txt": "Client-facing summary",
-  "workbook-discovery-findings.csv": "Light Rider CBOM workbook, Discovery Findings",
-  "workbook-scanning-log.csv": "Light Rider CBOM workbook, Scanning Log",
-  "qsearch-run.log": "Run detail",
-};
 
 function renderLicense(license) {
   const enabled = license.qsearch_enabled === true;
@@ -384,7 +275,7 @@ function renderLicense(license) {
   setFlowState("license-state", license.state === "active" ? "API key active" : "API key active, offline",
     license.state === "active" ? "good" : "warn");
   const checked = license.validated_unix ? `confirmed ${formatAge(license.validated_unix)}` : "";
-  setText("license-detail", [`Key ${license.key_hint}`, checked, license.endpoint].filter(Boolean).join(" · "));
+  setText("license-detail", [`Key ${license.key_hint}`, checked].filter(Boolean).join(" · "));
 }
 
 function renderFolders(folders) {
@@ -392,7 +283,7 @@ function renderFolders(folders) {
   list.replaceChildren();
   const host = document.createElement("li");
   const hostPath = document.createElement("span"); hostPath.className = "folder-path"; hostPath.textContent = "This computer";
-  const hostKind = document.createElement("span"); hostKind.className = "folder-kind"; hostKind.textContent = "Installed crypto libraries, system certificates, SSH and TLS configuration, running processes";
+  const hostKind = document.createElement("span"); hostKind.className = "folder-kind"; hostKind.textContent = "Libraries, certificates, SSH and TLS configuration, processes";
   host.append(hostPath, hostKind);
   list.append(host);
   folders.forEach((folder) => {
@@ -410,15 +301,15 @@ function renderDiscovery(discovery, result, available) {
   byId("scan-progress").classList.toggle("hidden", !running);
   byId("rescan").disabled = running || !available;
   byId("open-report").disabled = !result;
-  let status = "Automatic discovery starts when Veloce Desktop opens.";
-  if (!available) status = "qSearch is not bundled with this desktop build.";
-  else if (running) status = result ? "Scanning now. The previous results stay visible until the run completes." : "Scanning this computer for the first time.";
+  let status = "Discovery starts when Veloce Desktop opens.";
+  if (!available) status = "qSearch is not included in this build.";
+  else if (running) status = "Scanning now.";
   else if (discovery.state === "failed") status = `The last run failed: ${discovery.error}`;
   else if (result) {
-    const next = discovery.next_due_unix ? ` Next automatic run ${new Date(discovery.next_due_unix * 1000).toLocaleString()}.` : "";
-    status = `Last run ${formatAge(result.generated_unix) || "just now"}: ${result.scan_root}.${next}`;
+    const next = discovery.next_due_unix ? ` Next run ${new Date(discovery.next_due_unix * 1000).toLocaleString()}.` : "";
+    status = `Last run ${formatAge(result.generated_unix) || "just now"}.${next}`;
   }
-  if ((discovery.skipped_folders || []).length) status += ` Skipped (not found): ${discovery.skipped_folders.join(", ")}.`;
+  if ((discovery.skipped_folders || []).length) status += ` Not found: ${discovery.skipped_folders.join(", ")}.`;
   setText("discovery-status", status);
 }
 
@@ -434,24 +325,21 @@ function renderReport(result) {
   setText("readiness-value", hasScore ? `${readiness}%` : "n/a");
   setValueState("readiness-value", hasScore ? (readiness >= 80 ? "good" : (readiness >= 30 ? "warn" : "bad")) : "");
   setText("readiness-detail", hasScore
-    ? `${counts.pqc_ready || 0} PQC-ready of ${(counts.pqc_ready || 0) + (counts.quantum_vulnerable || 0)} classified findings`
-    : "No classified findings in scope");
+    ? `${counts.pqc_ready || 0} of ${(counts.pqc_ready || 0) + (counts.quantum_vulnerable || 0)} classified findings`
+    : "No classified findings");
   setText("vulnerable-count", counts.quantum_vulnerable || 0);
-  setText("vulnerable-detail", `${counts.high_risk || 0} high risk · ${counts.total || 0} findings in total`);
+  setText("vulnerable-detail", `${counts.high_risk || 0} high risk`);
   setText("p1-count", priorities.P1 || 0);
-  setText("priority-detail", `Priority 1 · then ${priorities.P2 || 0} at priority 2, ${priorities.P3 || 0} at priority 3`);
+  setText("priority-detail", `P2: ${priorities.P2 || 0} · P3: ${priorities.P3 || 0}`);
   setText("pqc-count", counts.pqc_ready || 0);
 
   const cbom = result.cbom || {};
-  setText("cbom-note", `${cbom.components || 0} components · ${cbom.format || "CycloneDX"} ${cbom.spec_version || ""}`.trim());
+  setText("cbom-note", `${cbom.components || 0} assets · ${cbom.format || "CycloneDX"} ${cbom.spec_version || ""}`.trim());
   const cbomBody = byId("cbom-body");
   cbomBody.replaceChildren();
   (result.assets || []).forEach((asset) => {
     const row = document.createElement("tr");
-    const name = document.createElement("td");
-    const title = document.createElement("span"); title.className = "asset-name"; title.textContent = asset.name;
-    const sub = document.createElement("span"); sub.className = "asset-sub"; sub.textContent = (asset.services || []).join("; ");
-    name.append(title, sub);
+    const name = cell(asset.name, "asset-name");
     name.title = (asset.locations || []).join("\n");
     row.append(name, cell(asset.asset_type),
       chipCell(asset.classification, `classification ${classificationClass(asset.classification)}`),
@@ -459,48 +347,14 @@ function renderReport(result) {
     cbomBody.append(row);
   });
 
+  const blindSpots = result.blind_spots || [];
+  byId("blind-panel").classList.toggle("hidden", blindSpots.length === 0);
+  setText("blind-note", String(blindSpots.length));
   const blind = byId("blind-spots");
   blind.replaceChildren();
-  const blindSpots = result.blind_spots || [];
-  setText("blind-note", blindSpots.length ? `${blindSpots.length} reported` : "None reported");
-  if (blindSpots.length) blindSpots.forEach((item) => blind.append(noteItem(item.asset, item.limitation)));
-  else blind.append(noteItem("No coverage limitation was reported for this run.", "Collectors that are not implemented on this platform are listed in the known-limitations statement."));
+  blindSpots.forEach((item) => blind.append(noteItem(item.asset, item.limitation)));
 
-  const files = byId("report-files");
-  files.replaceChildren();
-  (result.outputs || []).forEach((name) => {
-    const item = document.createElement("li");
-    const strong = document.createElement("strong"); strong.textContent = name;
-    const span = document.createElement("span"); span.textContent = REPORT_FILE_NOTES[name] || "";
-    item.append(strong, span);
-    files.append(item);
-  });
-
-  const chart = byId("algorithm-chart");
-  chart.replaceChildren();
-  const max = Math.max(1, ...result.top_algorithms.map((item) => item.count));
-  result.top_algorithms.forEach((item) => {
-    const row = document.createElement("div"); row.className = "bar-row";
-    const label = document.createElement("span"); label.className = "bar-label"; label.textContent = item.algorithm; label.title = item.algorithm;
-    const track = document.createElement("div"); track.className = "bar-track";
-    const fill = document.createElement("div");
-    const widthBucket = Math.max(10, Math.ceil((item.count / max * 100) / 10) * 10);
-    fill.className = `bar-fill width-${widthBucket}`;
-    track.append(fill);
-    const count = document.createElement("span"); count.className = "bar-count"; count.textContent = item.count;
-    row.append(label, track, count); chart.append(row);
-  });
-
-  const runtime = byId("runtime-records");
-  runtime.replaceChildren();
-  const records = result.runtime_records || [];
-  setText("runtime-note", records.length ? "Merged from the agent" : "Agent not running");
-  if (records.length) records.forEach((record) => runtime.append(noteItem(
-    [record.component, record.version].filter(Boolean).join(" · "), record.facts,
-    [record.library, record.sha256].filter(Boolean).join("  "))));
-  else runtime.append(noteItem("No runtime records in this report.", "The Veloce agent adds its own module, provider and entropy records when it is running."));
-
-  setText("findings-note", result.findings_truncated ? `First ${result.findings.length} of ${result.counts.total}` : `${result.counts.total} findings`);
+  setText("findings-note", result.findings_truncated ? `First ${result.findings.length} of ${result.counts.total}` : String(result.counts.total));
   const body = byId("findings-body");
   body.replaceChildren();
   result.findings.forEach((finding) => {
@@ -543,7 +397,7 @@ async function activateKey() {
   try {
     await api("/api/license", {method: "POST", body: JSON.stringify({api_key: apiKey})});
     input.value = "";
-    showToast("API key active. Discovery has started.", "success");
+    showToast("API key active.", "success");
   } catch (error) {
     showToast(error.message);
   } finally {
@@ -604,7 +458,7 @@ function resetKex() {
   setText("kex-msg-ct-detail", "Bob to Alice");
   setFlowState("kex-alice-state", "Waiting", "");
   setFlowState("kex-bob-state", "Waiting", "");
-  ["kex-result", "kex-tamper", "kex-time", "kex-entropy"].forEach((id) => { setText(id, "—"); setValueState(id, ""); });
+  ["kex-result", "kex-tamper", "kex-time"].forEach((id) => { setText(id, "—"); setValueState(id, ""); });
 }
 
 function addKexStep(step, party, output) {
@@ -624,7 +478,6 @@ async function runKeyExchange() {
   try {
     const run = await api("/api/kex/run", {method: "POST", body: "{}"});
     const transcript = run.transcript;
-    const context = run.context || {};
     const [keygen, encaps, decaps, tamper] = transcript.steps;
     const pause = 520;
 
@@ -657,17 +510,12 @@ async function runKeyExchange() {
 
     setText("kex-result", transcript.secrets_match ? "Match" : "Mismatch");
     setValueState("kex-result", transcript.secrets_match ? "good" : "bad");
-    setText("kex-result-detail", `SHA-256 ${shortPrint(decaps.shared_secret_sha256)} on both sides`);
-    addKexStep(tamper, "Alice", transcript.tamper_rejected ? "A different value: the altered ciphertext is rejected" : "The original secret: tampering was not detected");
+    setText("kex-result-detail", `SHA-256 ${shortPrint(decaps.shared_secret_sha256)}`);
+    addKexStep(tamper, "Alice", transcript.tamper_rejected ? "A different value: altered ciphertext rejected" : "The original secret: tampering not detected");
     setText("kex-tamper", transcript.tamper_rejected ? "Rejected" : "Not detected");
     setValueState("kex-tamper", transcript.tamper_rejected ? "good" : "bad");
-    setText("kex-tamper-detail", `One ciphertext bit flipped gives ${shortPrint(tamper.shared_secret_sha256)}`);
+    setText("kex-tamper-detail", "One ciphertext bit flipped");
     setText("kex-time", formatMicros(keygen.elapsed_us + encaps.elapsed_us + decaps.elapsed_us));
-    const hardware = context.entropy_source_kind === "cpu-rdseed";
-    setText("kex-entropy", context.entropy_healthy ? (hardware ? "RDSEED" : "OS DRBG") : "Unknown");
-    setValueState("kex-entropy", context.entropy_healthy ? (hardware ? "good" : "warn") : "warn");
-    setText("kex-entropy-detail", context.approved_mode ? "FIPS random generator, approved mode on" : "FIPS random generator");
-    setText("kex-boundary", `${transcript.algorithm} (${transcript.standard}) is provided ${context.pqc_inside_fips_boundary ? "inside" : "beside"} the FIPS 140-3 boundary of certificate #4718. Keys and secrets are shown only as SHA-256 fingerprints; the private key stayed in the agent and was released after the run.`);
     setText("kex-note", `${transcript.algorithm} · ${new Date().toLocaleTimeString()}`);
   } catch (error) {
     setText("kex-note", "Not available");
@@ -687,20 +535,18 @@ async function initialize() {
     setText("platform-label", `${info.platform} ${info.machine}\nVeloce Desktop ${info.app_version}`);
     if (!info.veloce_cli_available) {
       byId("run-kex").disabled = true;
-      setText("kex-message", "The key exchange needs the Veloce runtime (agent and PQC provider), which is not packaged in this release.");
+      setText("kex-message", "Not available: this build does not include the Veloce runtime.");
     }
   } catch (error) {
     showToast(error.message);
   }
   await refreshOverview();
   await refreshFips();
-  await refreshEntropy();
 }
 
 document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", () => switchPage(item.dataset.page)));
 byId("refresh-fips").addEventListener("click", refreshFips);
 byId("run-self-test").addEventListener("click", runSelfTests);
-byId("refresh-entropy").addEventListener("click", refreshEntropy);
 byId("mixin-toggle").addEventListener("change", toggleMixin);
 byId("activate-key").addEventListener("click", activateKey);
 byId("api-key").addEventListener("keydown", (event) => { if (event.key === "Enter") activateKey(); });

@@ -48,9 +48,9 @@ EMS.
   shows the reports under `Documents\Veloce Reports\automatic`.
 - **Key exchange**: runs an ML-KEM-768 key exchange when the Veloce FIPS
   runtime is installed; discovery-only downloads show it as unavailable.
-- **Security dashboard** and **Entropy**: these pages show live data only
+- **Dashboard**: this page shows live data only
   when the Veloce FIPS runtime is installed. Release packages downloaded
-  from GitHub are discovery-only, so they display `Agent unavailable` and
+  from GitHub are discovery-only, so it displays `Agent unavailable` and
   `No live data`. That is expected and not an error.
 
 Click `Quit Veloce` in the sidebar to stop the local service.

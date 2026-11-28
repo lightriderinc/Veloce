@@ -1,6 +1,6 @@
 # Veloce V1 status: pre-release
 
-Spec: plan/veloce-engineering-guide.pdf (v0.4, 2026-11-27).
+Spec: plan/veloce-engineering-guide.pdf (v0.5, 2026-11-28).
 Date: 2026-11-27. Version: 1.3.0 plus the unreleased changes below. Platform
 validated by this run: Linux x86-64. Gate battery: `bash scripts/run_gates.sh`,
 92 tests, all passing.
@@ -24,8 +24,8 @@ was changed; these changes are not in a published release.
    starts it without user action at launch, on activation, when the watched
    folders change, and daily; the previous report is shown at once at
    launch. The page shows readiness, the CBOM asset table with migration
-   priority (P1, P2, P3) and recommended replacement, blind spots, generated
-   files, and the agent runtime records.
+   priority (P1, P2, P3) and recommended replacement, blind spots, and the
+   collapsed findings table.
 3. **Evaluation (spec 4.8).** `qsearch/src/evaluation.rs` assigns priority
    and replacement to every finding and writes `evaluation.json`.
    `cbom.cdx.json` now lists one component per evaluated asset, with the
@@ -45,6 +45,13 @@ was changed; these changes are not in a published release.
    components, automatic mode), `tests/test_gate_g3_kex.py` (live agent).
    The page was also driven in headless Chromium against a mock EMS and a
    live agent; that run is not part of the battery.
+6. **Reduced pages (2026-11-28, spec 6.3).** The desktop has three pages:
+   Dashboard, qSearch, Key exchange. The Entropy page, the entropy flow, the
+   provider detail, the algorithm chart, the generated-file list, and the
+   runtime-record list were removed from the page. The dashboard keeps one
+   entropy health value and the cloud entropy switch with one state line. The
+   priority rule is stated in one line under the CBOM table. Provider detail
+   remains available from `veloce diag`; the report files are unchanged.
 
 Open items from this change: a signed entitlement endpoint on the EMS to
 replace the one-byte check; whether the `qsearch` and `veloce scan` command

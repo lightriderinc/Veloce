@@ -235,9 +235,10 @@ def test_stylesheet_uses_palette_and_system_appearance():
     # Readability floor: base type is 15px and labels are not tiny uppercase.
     assert "font-size: 15px" in css
     assert "text-transform: uppercase" not in css.split(".validation-item strong")[0]
-    for state in ("width-10", "width-50", "width-100", "value-good", "value-bad",
-                  "value-warn", "status-dot", "classification", "live-pill.live",
-                  "live-pill.failed", "toast.success", "nav-item.active"):
+    for state in ("value-good", "value-bad", "value-warn", "status-dot",
+                  "classification", "priority.p1", "flow-state.good",
+                  "live-pill.live", "live-pill.failed", "toast.success",
+                  "nav-item.active"):
         assert state in css, f"styles.css lacks the {state} class app.js relies on"
 
 

@@ -100,8 +100,8 @@
 \toprule
 Organization & Lightrider Inc \\
 Product & Veloce: cryptographic search SDK + FIPS entropy generator \\
-Version & 0.4 (desktop qSearch and key-exchange additions) \\
-Date & November 27, 2026 \\
+Version & 0.5 (desktop qSearch and key-exchange additions; reduced desktop pages) \\
+Date & November 28, 2026 \\
 Prepared for & Martin Guo, Quantum Applied Scientist \\
 Status & Linux reference implementation complete (release 1.3.0); Windows FIPS track
   unblocked by the wolfSSL confirmations of 2026-08-27; qSearch API key, automatic
@@ -159,7 +159,7 @@ the EMS client for the cloud-entropy mix-in (live against the Lightrider EMS), t
 Linux, Windows, and macOS build paths, and a 92-test gate battery. The Veloce Desktop
 application (local web UI) contains the security dashboard, the qSearch page (API key,
 automatic discovery, CBOM and evaluation view; Sections~\ref{sec:qsearch-auto}
-and~\ref{sec:apikey}), the entropy page (Section~\ref{sec:entropy-ui}), and the
+and~\ref{sec:apikey}), the cloud-entropy switch (Section~\ref{sec:entropy-ui}), and the
 key-exchange page (Section~\ref{sec:kex-ui}). The source scanner is a single-threaded
 recursive literal-pattern engine, not yet the parallel collector design described as the
 target below. Hybrid-TLS policy selection exists. Not implemented: the hybrid TLS data
@@ -344,7 +344,7 @@ CBOM & Automatic CBOM export in JSON, CSV, and CycloneDX; M-23-02 inventory fiel
   executive summary; mapping to the Light Rider CBOM workbook \\
 qSearch in the desktop & Enabled by a Lightrider API key; discovery starts without user
   action at launch and daily; the page shows the CBOM assets, migration priority,
-  recommended replacement, readiness, blind spots, and the agent runtime records \\
+  recommended replacement, readiness, and blind spots \\
 Key exchange & Desktop page that runs ML-KEM-768 key generation, encapsulation, and
   decapsulation between two local parties and shows the result as fingerprints \\
 Entropy & Lightrider local entropy provider (CPU RDSEED hardware entropy via custom
@@ -478,7 +478,7 @@ Veloce CLI & Rust & Operator commands: status, self-test, CBOM export, diagnosti
   key-exchange transcript (\code{kex-demo}). \\
 Veloce Desktop & Python + web page & Local web UI on \code{127.0.0.1} with a per-launch
   token: security dashboard, qSearch (API key, automatic discovery, CBOM and evaluation
-  view), entropy page, key-exchange page. Invokes the qSearch and CLI binaries; never
+  view), key-exchange page. Invokes the qSearch and CLI binaries; never
   loads wolfCrypt. \\
 Veloce Agent & C++17 & wolfCrypt lifecycle, entropy, keys (opaque handles), policy
   profiles, FIPS self-tests, validation status, CBOM records, EMS client, diagnostics. \\
@@ -713,8 +713,10 @@ previous report is shown at once while the new run executes.
 \textbf{CBOM view.} The qSearch page shows, from the report files and nothing else:
 four values (readiness, quantum-vulnerable findings, P1 findings, PQC-ready findings);
 the asset table (asset, type, status, priority, occurrences, replacement) in evaluation
-order; the blind spots; the generated files; the algorithm counts; the agent runtime
-records; and the findings table (first 500). The page polls
+order with a one-line legend of the three priorities; the blind spots, when the run
+reports any; and the findings table (first 500), collapsed by default. The generated
+files, the algorithm counts, and the agent runtime records are in the report directory
+and are not repeated on the page. The page polls
 \code{GET /api/qsearch/overview} and needs no click to show a result.
 
 \textbf{Local API} (loopback, token-protected). With no active key the overview returns
@@ -1222,40 +1224,41 @@ quantum-entropy service (QiSpace SEQUR) as the EMS upstream source (the platform
 \code{qispace} collector already ingests TQRND in 4096-byte blocks), and Quantum Light
 QPU-derived entropy.
 
-\subsection{Desktop UI: entropy specs and cloud-EMS control (V1 addition)}
+\subsection{Desktop UI: entropy state and cloud-EMS control}
 \label{sec:entropy-ui}
 
 The Veloce Desktop application (\code{desktop/}, a local web UI served only on
 \code{127.0.0.1}; it reaches the agent through the Veloce CLI over IPC and never loads
-wolfCrypt) has an \textbf{Entropy} page beside the security dashboard and qSearch pages.
-The page has exactly two jobs:
+wolfCrypt) has three pages: dashboard, qSearch, and key exchange. It has no entropy
+page. The dashboard carries the two entropy elements:
 
 \begin{enumerate}
-  \item \textbf{Show the live entropy streaming specs.} One table, populated from
-        \code{list\_entropy\_providers()} and \code{health()}, never hardcoded:
-        provider name and type (\code{lightrider-local}, OS kernel interface); DRBG
-        (Hash\_DRBG SHA-256, 256-bit strength, reseed interval); health-test status and
-        counters (RCT cutoff 4, APT 13/512, blocks verified, failures: always zero or
-        the agent is degraded); source kind, RBG construction, and strength claim; last seed/reseed time; and, when the mix-in is on,
-        the last EMS receipt summary (pool, contributing sources, quality score,
-        signature status, freshness age, bytes per tick). Raw entropy values are never
-        displayed or exposed.
+  \item \textbf{One entropy value.} The Entropy card reports the health-test state of
+        the seed source (\code{HEALTHY} or \code{FAILED}) from the live agent status.
+        The provider, source kind, RBG construction, DRBG, counters, and strength claim
+        are not displayed; they remain available from
+        \code{list\_entropy\_providers()}, \code{validation\_status()}, and
+        \code{veloce diag}. Raw entropy values are never displayed or exposed.
   \item \textbf{One switch: cloud EMS on/off.} A single toggle wired to
-        \code{set\_entropy\_mixin(...)}. The page has no key field: the API key is
-        entered once on the qSearch page (Section~\ref{sec:apikey}) and reaches the
-        agent configuration as \code{ems.api\_key}, never the browser storage. Turning
-        the switch on does not change the FIPS position:
-        the panel states in fixed text that cloud entropy is extra input with zero
-        credited entropy and that the local provider remains the sole seed. Turning it
-        off is immediate and is the default state. The toggle state is mirrored in
+        \code{set\_entropy\_mixin(...)} with one state line (off, connecting,
+        connected with the age of the last packet, or the last error). The dashboard has
+        no key field: the API key is entered once on the qSearch page
+        (Section~\ref{sec:apikey}) and reaches the agent configuration as
+        \code{ems.api\_key}, never the browser storage. Turning the switch on does not
+        change the FIPS position (Section~\ref{sec:cloud-entropy}). Turning it off is
+        immediate and is the default state. The toggle state is mirrored in
         \code{health()}, \code{validation\_status()}, and the CBOM
         (\code{cloud\_entropy\_mixin:\ on/off}).
 \end{enumerate}
 
-Acceptance (G3): the page renders correct specs with EMS disabled and no network
-traffic; enabling the toggle starts authenticated fetches and updates the receipt
-summary; killing EMS mid-session flips the mix-in status to \code{stale/skipped} while
-all local crypto continues; the toggle round-trips through config restart.
+The dashboard validation list has one line per check (FIPS module, entropy source, PQC
+provider, operating environment); the module hash and the environment are in the module
+record beside it.
+
+Acceptance (G3): the dashboard renders with EMS disabled and no network traffic;
+enabling the toggle starts authenticated fetches and the state line reports the
+connection; killing EMS mid-session changes the state line to the last error while all
+local crypto continues; the toggle round-trips through config restart.
 
 \subsection{Desktop UI: key-exchange page (addition specified 2026-11-27)}
 \label{sec:kex-ui}
@@ -1290,8 +1293,8 @@ secret.
 page shows the two parties side by side, the two messages that cross the channel
 (public key, ciphertext) between them, and reveals the steps in order: key pair, public
 key sent, encapsulation, ciphertext sent, decapsulation. It then states the result
-(match or mismatch, by fingerprint), the tamper check, the total time of steps 1 to 3,
-the randomness source, and the transcript table. A fixed boundary statement reports
+(match or mismatch, by fingerprint), the tamper check, and the total time of steps 1 to
+3; the transcript table is collapsed by default. A fixed boundary statement reports
 that ML-KEM is provided beside the FIPS~140-3 boundary of certificate \#4718
 (Section~\ref{sec:pqc-boundary}).
 
@@ -1346,7 +1349,7 @@ CLI commands (\code{veloce [-{}-quiet|-{}-json] <command>}): \code{status}, \cod
 Python wheel (\code{veloce\_pqc-<ver>-py3-none-any.whl}); native agent; wolfCrypt shared
 library/DLL; qSearch binary; Veloce Desktop application (security dashboard; qSearch
 with the API key and automatic discovery per Sections~\ref{sec:qsearch-auto}
-and~\ref{sec:apikey}; entropy page per Section~\ref{sec:entropy-ui}; key-exchange page
+and~\ref{sec:apikey}; cloud-entropy switch per Section~\ref{sec:entropy-ui}; key-exchange page
 per Section~\ref{sec:kex-ui}); Windows MSI (Authenticode-signed,
 service registration, named-pipe ACLs, EMS-disabled default config,
 upgrade/repair/uninstall) and Linux
@@ -1380,7 +1383,7 @@ PQC provider (beside boundary). The qSearch page asks for the Lightrider API key
 first use; after activation discovery starts by itself and the CBOM view fills without
 further action (Sections~\ref{sec:qsearch-auto} and~\ref{sec:apikey}). Enabling EMS
 cloud entropy is one action from the
-desktop app's entropy page (Section~\ref{sec:entropy-ui}) or one config line; it is
+desktop dashboard (Section~\ref{sec:entropy-ui}) or one config line; it is
 never required for a function of the crypto core. Every install is reproducible from the release
 manifest: each artifact carries SHA-256 checksums, the SBOM/CBOM, tested OS/CPU, and
 gate report (Section~\ref{sec:layout}), and the build recipes in Appendix~\ref{app:build} regenerate
@@ -1657,7 +1660,7 @@ S2 & qSearch & Rust engine + finding schema; source/dependency/
 S3 & TLS + EMS & Hybrid TLS 1.3 samples + interop; Python SDK
   surface complete; CLI; EMS entropy client against the \code{ems-egress} contract
   (\code{/v1/entropy/request}, receipt verification) + telemetry; cloud-entropy mix-in;
-  desktop entropy page (specs + EMS toggle, Section~\ref{sec:entropy-ui}); desktop
+  desktop cloud-entropy switch (Section~\ref{sec:entropy-ui}); desktop
   qSearch page with the API key and automatic discovery
   (Sections~\ref{sec:qsearch-auto}, \ref{sec:apikey}); key-exchange page and
   \code{veloce kex-demo} (Section~\ref{sec:kex-ui});

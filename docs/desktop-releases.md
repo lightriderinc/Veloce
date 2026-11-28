@@ -11,20 +11,21 @@ The UI provides:
 - automatic discovery: once the key is active, the host inventory and any
   watched folders are scanned at launch and daily, with no button to press;
 - the CBOM view: readiness, cryptographic assets with migration priority and
-  recommended replacement, blind spots, algorithm counts, and a findings
-  table;
+  recommended replacement, blind spots when a run reports any, and a
+  collapsed findings table;
 - a Key exchange page that runs ML-KEM-768 between two local parties and
   shows the result as fingerprints (full-runtime packages only);
 - generated JSON, CSV, CycloneDX 1.6, evaluation, M-23-02, workbook, and
   executive-summary reports under `Documents/Veloce Reports/automatic`;
-- live Veloce agent status, FIPS module version and certificate, pre-load
-  SHA-256 verification, module status, CAST results, local entropy verification
-  counters, and PQC provider self-test state;
+- a dashboard with live Veloce agent status: approved mode, FIPS module
+  version and certificate, entropy health, PQC provider self-test state, one
+  line per validation check, and the module record (library, SHA-256,
+  environment, PQC boundary);
 - an on-demand **Run self-tests** button;
-- an Entropy page written for administrators: the flow from hardware
-  source through health checks and the FIPS generator to keys, each with a
-  plain-language state, the cloud entropy switch with connection status,
-  and a collapsed technical-details section.
+- the cloud entropy switch with one state line, on the dashboard.
+
+The interface has three pages (Dashboard, qSearch, Key exchange). Entropy
+provider detail is not displayed; it is available from `veloce diag`.
 
 The interface does not perform cryptography. It invokes the native qSearch
 binary and reads validation evidence from the local Veloce agent through the
@@ -79,7 +80,7 @@ live agent response:
 
 Recorded metadata alone never turns the dashboard green.
 
-Cloud entropy: the switch on the Entropy page enables the EMS connection
+Cloud entropy: the switch on the dashboard enables the EMS connection
 and the mix-in together (`veloce ems on`, `veloce mixin on`). The packaged
 agent configuration points at `https://ems.lightriderinc.com` with the
 service key pinned; the connection is off until the administrator turns it
