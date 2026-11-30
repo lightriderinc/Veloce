@@ -100,8 +100,8 @@
 \toprule
 Organization & Lightrider Inc \\
 Product & Veloce: cryptographic search SDK + FIPS entropy generator \\
-Version & 0.5 (desktop qSearch and key-exchange additions; reduced desktop pages) \\
-Date & November 28, 2026 \\
+Version & 0.7 (desktop qSearch and key-exchange additions; reduced desktop pages; key exchange between two computers; single-list dashboard) \\
+Date & November 29, 2026 \\
 Prepared for & Martin Guo, Quantum Applied Scientist \\
 Status & Linux reference implementation complete (release 1.3.0); Windows FIPS track
   unblocked by the wolfSSL confirmations of 2026-08-27; qSearch API key, automatic
@@ -475,7 +475,7 @@ of Section~\ref{sec:apikey}; no other component opens a network connection.
 Veloce Python SDK & Python & Public API, IPC client, typed results; no direct wolfCrypt
   loading; all cryptography via the agent. \\
 Veloce CLI & Rust & Operator commands: status, self-test, CBOM export, diagnostics, scan,
-  key-exchange transcript (\code{kex-demo}). \\
+  key-exchange transcript (\code{kex-demo}) and one-party key-exchange commands. \\
 Veloce Desktop & Python + web page & Local web UI on \code{127.0.0.1} with a per-launch
   token: security dashboard, qSearch (API key, automatic discovery, CBOM and evaluation
   view), key-exchange page. Invokes the qSearch and CLI binaries; never
@@ -1230,11 +1230,34 @@ QPU-derived entropy.
 The Veloce Desktop application (\code{desktop/}, a local web UI served only on
 \code{127.0.0.1}; it reaches the agent through the Veloce CLI over IPC and never loads
 wolfCrypt) has three pages: dashboard, qSearch, and key exchange. It has no entropy
-page. The dashboard carries the two entropy elements:
+page.
+
+\textbf{Dashboard layout (revised 2026-11-29).} The dashboard shows, in this order:
+\begin{enumerate}
+  \item \textbf{One status line} with a status mark: \emph{FIPS mode is on},
+        \emph{FIPS mode is off}, or \emph{Veloce agent is not running}, and one
+        sentence below it (all checks passed; review the items below; the runtime state;
+        or the reason no agent answers). The only control is \emph{Run self-tests}; its
+        outcome is announced once and recorded under Details.
+  \item \textbf{One list}, one row per item, each with a status mark, a name, at most
+        one line of detail, and one word of state: FIPS module (version and certificate;
+        \emph{Verified}), Entropy (\emph{Healthy}), Post-quantum algorithms
+        (ML-KEM-768, ML-DSA-65; \emph{Ready}), Operating environment (the recorded
+        environment; \emph{Compare with certificate \#4718}), and Cloud entropy (the
+        switch). A failed item reads \emph{Failed}; without an agent the items read
+        \emph{Not available} and the operating-environment row is omitted.
+  \item \textbf{Details}, collapsed by default: library file, module SHA-256, the PQC
+        boundary statement, the time and outcome of the last self-test with its raw
+        result, and the raw agent error when no agent answers.
+\end{enumerate}
+The page has no refresh control: it reads the agent when it is opened and every 60
+seconds while it is visible. The operating-environment row is never marked as passed,
+because the application cannot establish that the computer is a tested configuration
+of the certificate. The dashboard carries the two entropy elements:
 
 \begin{enumerate}
-  \item \textbf{One entropy value.} The Entropy card reports the health-test state of
-        the seed source (\code{HEALTHY} or \code{FAILED}) from the live agent status.
+  \item \textbf{One entropy value.} The Entropy row reports the health-test state of
+        the seed source (\emph{Healthy} or \emph{Failed}) from the live agent status.
         The provider, source kind, RBG construction, DRBG, counters, and strength claim
         are not displayed; they remain available from
         \code{list\_entropy\_providers()}, \code{validation\_status()}, and
@@ -1251,62 +1274,103 @@ page. The dashboard carries the two entropy elements:
         (\code{cloud\_entropy\_mixin:\ on/off}).
 \end{enumerate}
 
-The dashboard validation list has one line per check (FIPS module, entropy source, PQC
-provider, operating environment); the module hash and the environment are in the module
-record beside it.
-
 Acceptance (G3): the dashboard renders with EMS disabled and no network traffic;
 enabling the toggle starts authenticated fetches and the state line reports the
 connection; killing EMS mid-session changes the state line to the last error while all
 local crypto continues; the toggle round-trips through config restart.
 
-\subsection{Desktop UI: key-exchange page (addition specified 2026-11-27)}
+\subsection{Desktop UI: key-exchange page (specified 2026-11-27, revised 2026-11-28)}
 \label{sec:kex-ui}
 
 Veloce Desktop has a \textbf{Key exchange} page that runs one ML-KEM-768 (FIPS~203) key
-exchange between two local parties and shows each step. It needs the agent and the PQC
-provider; it needs no API key.
+exchange between two computers. Each computer runs Veloce Desktop with its own agent
+and plays one party. The two public messages (public key, ciphertext) move between the
+computers as text that the operator copies or delivers as a file; the desktop opens no
+network connection for the exchange and stays bound to \code{127.0.0.1}. The page needs
+the agent and the PQC provider; it needs no API key.
 
-\textbf{CLI command.} \code{veloce -{}-json kex-demo} performs the exchange through the
-existing agent operations and prints one JSON object (format
-\code{veloce-kex-demo/1}):
-\begin{enumerate}
-  \item Party A: \code{mlkem\_generate\_keypair}. The private key stays in the agent
-        behind an opaque handle.
-  \item Party B: \code{mlkem\_encapsulate} against the public key of party A, giving a
-        ciphertext and a shared secret.
-  \item Party A: \code{mlkem\_decapsulate} of that ciphertext, giving its shared secret.
-  \item Tamper check: \code{mlkem\_decapsulate} of the ciphertext with one bit flipped.
-        FIPS~203 implicit rejection returns an unrelated value.
-  \item \code{release\_key} zeroizes the private key.
-\end{enumerate}
-The object carries, per step, the party, the operation, the IPC round-trip time in
-microseconds, the byte lengths (public key 1184, ciphertext 1088, shared secret 32),
-and SHA-256 fingerprints; and \code{secrets\_match}, \code{tamper\_rejected}, and
-\code{key\_released}. No public key, ciphertext, shared secret, or key handle is
-printed. The command exits with status 1 when the agent is unreachable, when an
-operation fails, when the secrets differ, or when the tampered ciphertext yields the
-secret.
+\textbf{Message format.} One line of text:
+\code{VELOCE-KEX1.<kind>.<payload>.<check>}, where \code{kind} is \code{PK} (public key,
+1184 bytes) or \code{CT} (ciphertext, 1088 bytes), \code{payload} is the unpadded
+base64url encoding of the bytes, and \code{check} is the first 8 hexadecimal digits of
+the SHA-256 of the bytes. White space inside a pasted message is ignored. The check
+value detects a truncated or damaged copy; it is not an authentication tag. A public-key
+message has 1603 characters and a ciphertext message 1475.
 
-\textbf{Page.} \code{POST /api/kex/run} returns the transcript and the context
-(approved mode, entropy source kind and health, \code{pqc\_inside\_fips\_boundary}). The
-page shows the two parties side by side, the two messages that cross the channel
-(public key, ciphertext) between them, and reveals the steps in order: key pair, public
-key sent, encapsulation, ciphertext sent, decapsulation. It then states the result
-(match or mismatch, by fingerprint), the tamper check, and the total time of steps 1 to
-3; the transcript table is collapsed by default. A fixed boundary statement reports
-that ML-KEM is provided beside the FIPS~140-3 boundary of certificate \#4718
-(Section~\ref{sec:pqc-boundary}).
+\textbf{Confirmation code.} Both parties display the first 12 hexadecimal digits, in
+three groups of four, of SHA-256(\code{"veloce-kex-confirm/1"} $\Vert$ shared secret).
+ML-KEM does not identify the other party. Equal codes on the two screens show that both
+computers hold the same secret and that neither message was replaced in transit; a
+replaced public key or ciphertext gives different codes. The shared secret and its
+plain SHA-256 are not output by the one-party commands or the page.
 
-\textbf{Limits.} The page demonstrates the KEM; it does not run a TLS handshake or
-encrypt a payload, and both parties share one agent. The two-host procedure is
-Appendix~\ref{app:twohost}; hybrid TLS~1.3 is Section~\ref{sec:tls}. In a
-discovery-only package (no agent) the page states that the runtime is not packaged and
-the button is disabled.
+\textbf{CLI commands (one party).} Each prints one JSON object and exits with status 1
+on an unreachable agent, a failed operation, or a refused message.
+\begin{description}[leftmargin=1.5em, style=nextline]
+  \item[\code{veloce -{}-json kex-offer}] Initiator. \code{mlkem\_generate\_keypair};
+    the private key stays in the agent. Output (format \code{veloce-kex-offer/1}): the
+    public-key message, its byte length and SHA-256, the round-trip time, and the
+    opaque key handle.
+  \item[\code{veloce -{}-json kex-respond <message>}] Responder.
+    \code{mlkem\_encapsulate} against the received public key. Output
+    (\code{veloce-kex-answer/1}): the ciphertext message, its byte length and SHA-256,
+    the shared-secret length, and the confirmation code.
+  \item[\code{veloce -{}-json kex-finish <handle> <message>}] Initiator.
+    \code{mlkem\_decapsulate} of the received ciphertext, then \code{release\_key}.
+    Output (\code{veloce-kex-result/1}): the confirmation code and
+    \code{key\_released}.
+  \item[\code{veloce -{}-json kex-cancel <handle>}] Releases an unused key pair.
+\end{description}
+A message argument of \code{-} is read from standard input. A message of the wrong kind,
+with a wrong length, or with a wrong check value is refused before any agent operation.
 
-Acceptance (G3): equal fingerprints on both sides with the FIPS~203 sizes; the tampered
-ciphertext does not yield the secret; the transcript contains fingerprints only; the
-command fails closed without an agent.
+\textbf{CLI command (both parties, one agent).} \code{veloce -{}-json kex-demo} performs
+the whole exchange on one computer through the same agent operations and prints one
+JSON object (format \code{veloce-kex-demo/1}): key pair, encapsulation, decapsulation,
+a decapsulation of the ciphertext with one bit flipped (FIPS~203 implicit rejection
+returns an unrelated value), and \code{release\_key}. It carries, per step, the party,
+the operation, the IPC round-trip time in microseconds, the byte lengths (public key
+1184, ciphertext 1088, shared secret 32), and SHA-256 fingerprints; and
+\code{secrets\_match}, \code{tamper\_rejected}, and \code{key\_released}. No public key,
+ciphertext, shared secret, or key handle is printed. The command is the gate and
+command-line reference; the page does not use it.
+
+\textbf{Page.} A two-position control selects the role of this computer.
+\begin{itemize}
+  \item \emph{Start} (initiator). Step 1 creates the key pair
+    (\code{POST /api/kex/offer}) and shows the public-key message with \emph{Copy} and
+    \emph{Save file}. Step 2 accepts the ciphertext message, pasted or opened from a
+    file, and derives the secret (\code{POST /api/kex/finish}).
+  \item \emph{Respond} (responder). Step 1 accepts the public-key message and creates
+    the reply (\code{POST /api/kex/respond}). Step 2 shows the ciphertext message with
+    \emph{Copy} and \emph{Save file}.
+\end{itemize}
+Three values follow: the confirmation code, the shared-secret length, and the time of
+the agent operation on this computer. The key handle is held by the desktop process and
+is not sent to the page. \code{GET /api/kex/state} returns availability and the pending
+public-key message, so a reloaded page shows it again. A new key pair, a completed
+exchange, \code{POST /api/kex/reset}, and quitting the desktop release the pending key.
+The desktop accepts only text that matches the message format and the kind expected at
+that step. A fixed statement reports that ML-KEM is provided beside the FIPS~140-3
+boundary of certificate \#4718 (Section~\ref{sec:pqc-boundary}) and that equal codes are
+required.
+
+\textbf{Limits.} The page demonstrates the KEM; it does not run a TLS handshake,
+authenticate the parties, or encrypt a payload. The channel between the computers is
+whatever the operator uses to move the text. The scripted two-host procedure is
+Appendix~\ref{app:twohost}; hybrid TLS~1.3 is Section~\ref{sec:tls}. Both computers
+need a full-runtime package: in a discovery-only package (no agent) the page states
+that the runtime is not packaged and the controls are disabled.
+
+Acceptance (G3): \code{kex-demo}: equal fingerprints on both sides with the FIPS~203
+sizes; the tampered ciphertext does not yield the secret; the transcript contains
+fingerprints only; the command fails closed without an agent. One-party commands: the
+responder and the initiator print the same confirmation code; the code equals the
+specified hash of the secret and the output contains neither the secret nor its plain
+SHA-256; a replaced ciphertext gives a different code; damaged, truncated, and misplaced
+messages are refused without consuming the key pair; a completed exchange releases the
+key. Desktop: the handle does not appear in any reply; a pending key is released by a
+new key pair and by quitting.
 
 % =====================================================================
 \section{APIs and Deliverables}\label{sec:api}
@@ -1341,7 +1405,8 @@ operation \code{release\_key()} for agent-side zeroization. V1 also adds
 CLI commands (\code{veloce [-{}-quiet|-{}-json] <command>}): \code{status}, \code{version},
 \code{validation}, \code{self-test}, \code{providers}, \code{entropy},
 \code{mixin on|off}, \code{ems on|off}, \code{policies}, \code{cbom [cyclonedx]},
-\code{diag}, \code{kex-demo} (Section~\ref{sec:kex-ui}), \code{scan <path>},
+\code{diag}, \code{kex-demo}, \code{kex-offer}, \code{kex-respond}, \code{kex-finish},
+\code{kex-cancel} (Section~\ref{sec:kex-ui}), \code{scan <path>},
 \code{system-scan}. qSearch modes: \code{scan}, \code{system}, \code{auto}
 (Section~\ref{sec:qsearch-auto}).
 
@@ -1501,9 +1566,12 @@ API key custody & The Lightrider API key is stored in \code{license.json} in the
   anchor pinned. The local API and the page receive a key hint, never the key. The
   desktop server binds to \code{127.0.0.1} on a random port and requires a per-launch
   token on every API request (Section~\ref{sec:apikey}). \\
-Key-exchange display & The key-exchange page and \code{veloce kex-demo} output byte
-  lengths, timings, and SHA-256 fingerprints only; the private key stays behind its
-  handle and is released after the run (Section~\ref{sec:kex-ui}). \\
+Key-exchange display & \code{veloce kex-demo} outputs byte lengths, timings, and
+  SHA-256 fingerprints only. The key-exchange page and the one-party commands output
+  the two public messages (public key, ciphertext) and a 48-bit confirmation code; the
+  shared secret and its plain hash are never output. The private key stays behind its
+  handle, the handle stays in the desktop process, and the key is released after the
+  exchange, on a new key pair, and on quit (Section~\ref{sec:kex-ui}). \\
 Supply chain & Licensed wolfSSL source confined to a restricted private repo
   (\code{vendor/}); reproducible FIPS builds; signed installers; SBOM per release;
   qSearch collector licenses vetted (Apache-2.0/MIT/BSD). \\
@@ -1608,7 +1676,9 @@ Desktop & API key: answer table against a TLS mock; pinned trust anchor; no netw
   Automatic discovery: a run starts with no user action and fills the CBOM view; the
   previous report is shown at relaunch; a foreign directory is never replaced. Key
   exchange: matching fingerprints with FIPS~203 sizes, tamper rejection, fingerprints
-  only, fail-closed without an agent (Section~\ref{sec:kex-ui}). Page contract: every
+  only, fail-closed without an agent; one-party commands: equal confirmation codes on
+  both parties, a different code for a replaced ciphertext, refusal of damaged or
+  misplaced messages (Section~\ref{sec:kex-ui}). Page contract: every
   element the script uses exists; no inline script or style. \\
 Packaging \& perf & MSI install/upgrade/repair/uninstall; deb/rpm equivalents;
   config preserved across upgrades; performance and memory benchmarks published. \\
@@ -1662,8 +1732,8 @@ S3 & TLS + EMS & Hybrid TLS 1.3 samples + interop; Python SDK
   (\code{/v1/entropy/request}, receipt verification) + telemetry; cloud-entropy mix-in;
   desktop cloud-entropy switch (Section~\ref{sec:entropy-ui}); desktop
   qSearch page with the API key and automatic discovery
-  (Sections~\ref{sec:qsearch-auto}, \ref{sec:apikey}); key-exchange page and
-  \code{veloce kex-demo} (Section~\ref{sec:kex-ui});
+  (Sections~\ref{sec:qsearch-auto}, \ref{sec:apikey}); key-exchange page,
+  \code{veloce kex-demo}, and the one-party commands (Section~\ref{sec:kex-ui});
   zero-traffic verification. \emph{Gate G3: TLS + EMS gate groups green.} \\
 S4 & Harden \& ship & Full security test battery (IPC, DLL, zeroization,
   redaction); packaging (MSI, deb/rpm, wheel); docs set; performance report;

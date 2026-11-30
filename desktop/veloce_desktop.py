@@ -49,6 +49,12 @@ LICENSE_RECHECK_SECONDS = 24 * 3600
 LICENSE_RETRY_SECONDS = 3600
 LICENSE_GRACE_SECONDS = 30 * 24 * 3600
 API_KEY_PATTERN = re.compile(r"lr_[A-Za-z0-9_-]{8,253}")
+# Key-exchange messages and key handles (spec 6.4), as the CLI prints them.
+KEX_MESSAGE_PATTERN = re.compile(
+    r"VELOCE-KEX1\.(PK|CT)\.[A-Za-z0-9_-]{16,4096}\.[0-9a-f]{8}")
+KEX_HANDLE_PATTERN = re.compile(r"vlk-[0-9a-f]{32}")
+KEX_OFFER_FIELDS = ("algorithm", "standard", "elapsed_us", "public_key_bytes",
+                    "public_key_sha256", "message")
 # Automatic discovery (spec 4.8): at launch, then daily while the app runs.
 AUTO_RESCAN_SECONDS = 24 * 3600
 REPORT_FILES = (
@@ -434,6 +440,10 @@ class DesktopService:
         self._launch_scan_done = False
         self._rescan_pending = False
         self._license_check_running = False
+        # Key exchange (spec 6.4): the pending key pair of this computer when
+        # it acts as initiator. The handle stays in this process.
+        self._kex_lock = threading.Lock()
+        self._kex_offer: Optional[Dict[str, Any]] = None
 
     def _release_manifest(self) -> Optional[Dict[str, Any]]:
         candidates = [
@@ -778,10 +788,10 @@ class DesktopService:
 
     # ------------------------------------------------- key exchange
 
-    def run_key_exchange(self) -> Dict[str, Any]:
-        """ML-KEM-768 exchange between two local parties (spec 6.4). The CLI
-        returns sizes, timings and SHA-256 fingerprints; no key or shared
-        secret reaches this process."""
+    def _kex_command(self, arguments: List[str]) -> Dict[str, Any]:
+        """Run one key-exchange command of the CLI (spec 6.4). Every
+        cryptographic operation runs in the agent; a message the CLI refuses
+        is reported as an input error."""
         cli = find_tool("veloce", "VELOCE_CLI")
         if cli is None:
             raise RuntimeError(_discovery_only_message(
@@ -789,30 +799,93 @@ class DesktopService:
                 "The key exchange needs the Veloce runtime, which is not "
                 "installed in this release."))
         self._packaged_endpoint()
+        command = [str(cli), "--json", *arguments]
         try:
-            transcript = run_json_command([str(cli), "--json", "kex-demo"],
-                                          timeout=30)
-        except RuntimeError:
-            if not self._start_packaged_agent():
+            return run_json_command(command, timeout=30)
+        except RuntimeError as exc:
+            detail = str(exc)
+            if "cannot connect" in detail:
+                if not self._start_packaged_agent():
+                    raise
+                time.sleep(1.0)
+                return run_json_command(command, timeout=30)
+            # "veloce kex: <op> failed: ..." is an agent failure; any other
+            # "veloce kex:" line is the CLI refusing the message it was given.
+            if detail.startswith("veloce kex: ") and " failed: " not in detail:
+                detail = detail[len("veloce kex: "):]
+                raise ValueError(detail[:1].upper() + detail[1:] + ".") from exc
+            raise
+
+    @staticmethod
+    def _kex_text(message: str, kind: str) -> str:
+        text = "".join(str(message).split())
+        match = KEX_MESSAGE_PATTERN.fullmatch(text)
+        if not match:
+            raise ValueError("This text is not a Veloce key-exchange message.")
+        if match.group(1) != kind:
+            wanted = "public-key" if kind == "PK" else "ciphertext"
+            raise ValueError(f"A {wanted} message is expected here.")
+        return text
+
+    def kex_state(self) -> Dict[str, Any]:
+        with self._kex_lock:
+            offer = self._kex_offer
+        return {
+            "available": find_tool("veloce", "VELOCE_CLI") is not None,
+            "offer": ({name: offer[name] for name in KEX_OFFER_FIELDS}
+                      if offer else None),
+        }
+
+    def kex_offer(self) -> Dict[str, Any]:
+        """Initiator, step 1: a key pair in the agent and the public-key
+        message for the other computer. The handle is kept here."""
+        self.kex_reset()
+        result = self._kex_command(["kex-offer"])
+        handle = str(result.get("private_key_handle", ""))
+        if not KEX_HANDLE_PATTERN.fullmatch(handle):
+            raise RuntimeError("The agent returned no key handle.")
+        offer = {name: result.get(name) for name in KEX_OFFER_FIELDS}
+        with self._kex_lock:
+            self._kex_offer = {"handle": handle, **offer}
+        return offer
+
+    def kex_respond(self, message: str) -> Dict[str, Any]:
+        """Responder: the ciphertext message and the confirmation code."""
+        return self._kex_command(
+            ["kex-respond", self._kex_text(message, "PK")])
+
+    def kex_finish(self, message: str) -> Dict[str, Any]:
+        """Initiator, step 2: the confirmation code; the key is released."""
+        text = self._kex_text(message, "CT")
+        with self._kex_lock:
+            offer = self._kex_offer
+        if not offer:
+            raise ValueError("Create a key pair on this computer first.")
+        try:
+            result = self._kex_command(["kex-finish", offer["handle"], text])
+        except RuntimeError as exc:
+            if "key handle" not in str(exc):
                 raise
-            time.sleep(1.0)
-            transcript = run_json_command([str(cli), "--json", "kex-demo"],
-                                          timeout=30)
-        context: Dict[str, Any] = {}
-        try:
-            status = run_json_command([str(cli), "--json", "status"])
-            entropy = status.get("entropy") or {}
-            context = {
-                "approved_mode": status.get("approved_mode") is True,
-                "entropy_source_kind": str(entropy.get("source_kind", "")),
-                "entropy_healthy": entropy.get("healthy") is True,
-            }
-        except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            pass
-        pqc_record = load_record("veloce-pqc.build-record.json") or {}
-        context["pqc_inside_fips_boundary"] = (
-            pqc_record.get("pqc_inside_fips_boundary") is True)
-        return {"transcript": transcript, "context": context}
+            with self._kex_lock:
+                self._kex_offer = None
+            raise ValueError("The agent no longer holds this key pair. "
+                             "Create a new one.") from exc
+        with self._kex_lock:
+            if self._kex_offer is offer:
+                self._kex_offer = None
+        return result
+
+    def kex_reset(self) -> Dict[str, Any]:
+        """Release the pending key pair, if any."""
+        with self._kex_lock:
+            offer, self._kex_offer = self._kex_offer, None
+        if offer:
+            try:
+                self._kex_command(["kex-cancel", offer["handle"]])
+            except (OSError, RuntimeError, ValueError,
+                    subprocess.TimeoutExpired):
+                pass
+        return {"reset": True}
 
     def _packaged_endpoint(self) -> Optional[tuple[Path, str, str]]:
         """Return and export the endpoint shared by a packaged agent and CLI."""
@@ -1054,6 +1127,7 @@ class DesktopService:
             subprocess.Popen(["xdg-open", str(output)])
 
     def request_shutdown(self) -> None:
+        self.kex_reset()
         if self.server is not None:
             threading.Thread(target=self.server.shutdown, daemon=True).start()
 
@@ -1144,6 +1218,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 self._send_json(self.service.fips_snapshot())
             elif parsed.path == "/api/entropy":
                 self._send_json(self.service.entropy_snapshot())
+            elif parsed.path == "/api/kex/state":
+                self._send_json(self.service.kex_state())
             elif parsed.path == "/api/license":
                 self._send_json(self.service.license_status())
             elif parsed.path == "/api/qsearch/overview":
@@ -1185,8 +1261,16 @@ class DesktopHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/qsearch/open-report":
                 self.service.open_report()
                 self._send_json({"opened": True})
-            elif parsed.path == "/api/kex/run":
-                self._send_json(self.service.run_key_exchange())
+            elif parsed.path == "/api/kex/offer":
+                self._send_json(self.service.kex_offer())
+            elif parsed.path == "/api/kex/respond":
+                self._send_json(self.service.kex_respond(
+                    str(data.get("message", ""))))
+            elif parsed.path == "/api/kex/finish":
+                self._send_json(self.service.kex_finish(
+                    str(data.get("message", ""))))
+            elif parsed.path == "/api/kex/reset":
+                self._send_json(self.service.kex_reset())
             elif parsed.path == "/api/shutdown":
                 self._send_json({"stopping": True})
                 self.service.request_shutdown()

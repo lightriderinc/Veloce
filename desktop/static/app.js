@@ -52,6 +52,7 @@ function switchPage(page) {
   document.querySelectorAll(".page").forEach((item) => item.classList.toggle("active", item.id === `${page}-page`));
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
   setText("page-title", PAGE_TITLES[page] || page);
+  if (page === "dashboard") refreshFips();
 }
 
 function addRecordRow(list, label, value) {
@@ -64,95 +65,100 @@ function addRecordRow(list, label, value) {
   list.append(row);
 }
 
-function renderValidationItem(container, title, detail, code, state) {
-  const row = document.createElement("div");
-  row.className = "validation-item";
+// Dashboard (spec 6.3): one status line, then one row per thing the reader
+// must know. Hashes and file names are under Details.
+let lastSelfTest = "";
+
+function addStatusRow(list, title, sub, value, state) {
+  const row = document.createElement("li");
+  row.className = "status-row";
   const dot = document.createElement("span");
   dot.className = `status-dot ${state || ""}`;
   const copy = document.createElement("div");
   const heading = document.createElement("strong");
-  const description = document.createElement("p");
-  const evidence = document.createElement("code");
+  heading.className = "row-title";
   heading.textContent = title;
-  description.textContent = detail || "No detail reported";
-  evidence.textContent = code || "";
-  copy.append(heading, description);
-  row.append(dot, copy, evidence);
-  container.append(row);
+  copy.append(heading);
+  if (sub) {
+    const line = document.createElement("span");
+    line.className = "row-sub";
+    line.textContent = sub;
+    copy.append(line);
+  }
+  const result = document.createElement("span");
+  result.className = `row-value ${state === "good" || state === "bad" ? `value-${state}` : ""}`;
+  result.textContent = value;
+  row.append(dot, copy, result);
+  list.append(row);
 }
 
 function renderFips(snapshot) {
+  const live = snapshot.live === true;
+  const approved = live && snapshot.approved_mode === true;
   const livePill = document.querySelector(".live-pill");
-  livePill.classList.toggle("live", snapshot.live && snapshot.approved_mode);
-  livePill.classList.toggle("failed", snapshot.live && !snapshot.approved_mode);
-  setText("live-label", snapshot.live ? (snapshot.approved_mode ? "Agent healthy" : "Agent degraded") : "Agent unavailable");
-  setText("fips-message", snapshot.message);
-
-  setText("approved-value", snapshot.live ? (snapshot.approved_mode ? "ON" : "OFF") : "UNAVAILABLE");
-  setValueState("approved-value", snapshot.approved_mode ? "good" : (snapshot.live ? "bad" : "warn"));
-  setText("approved-detail", snapshot.live ? `Runtime state: ${snapshot.state}` : "Requires the native agent");
+  livePill.classList.toggle("live", approved);
+  livePill.classList.toggle("failed", live && !approved);
+  setText("live-label", live ? (approved ? "Agent healthy" : "Agent degraded") : "Agent unavailable");
 
   const status = snapshot.status || {};
   const version = snapshot.version || {};
   const record = snapshot.fips_record || {};
-  const certificate = version.fips_certificate || record.fips_certificate || "Not reported";
-  const moduleVersion = version.fips_module_version || record.fips_module_version || "Unknown version";
-  setText("fips-value", certificate);
-  setValueState("fips-value", snapshot.approved_mode ? "good" : "warn");
-  setText("fips-detail", `wolfCrypt module ${moduleVersion}`);
+  const items = Array.isArray((snapshot.validation || {}).items) ? snapshot.validation.items : [];
+  const find = (name) => items.find((i) => i.item === name) || {};
+  const mod = find("fips_module");
+  const certificate = version.fips_certificate || record.fips_certificate || "";
+  const moduleVersion = version.fips_module_version || record.fips_module_version || "";
 
-  const entropy = status.entropy || {};
-  setText("entropy-value", snapshot.live ? (entropy.healthy ? "HEALTHY" : "FAILED") : "NO LIVE DATA");
-  setValueState("entropy-value", snapshot.live ? (entropy.healthy ? "good" : "bad") : "warn");
-  setText("entropy-detail", snapshot.live ? (entropy.healthy ? "Health tests passing" : "Health tests failed") : "Requires the native agent");
+  const moduleOk = live && mod.status_code === 0 && mod.sha256_verified_before_load === true;
+  const entropyOk = live && (status.entropy || {}).healthy === true;
+  const pqcOk = live && String(status.pqc_provider || "").includes("passed");
+  const allOk = approved && moduleOk && entropyOk && pqcOk;
 
-  const pqcOk = status.pqc_provider && String(status.pqc_provider).includes("passed");
-  setText("pqc-value", snapshot.live ? (pqcOk ? "PASSED" : "UNAVAILABLE") : "NO LIVE DATA");
-  setValueState("pqc-value", snapshot.live ? (pqcOk ? "good" : "bad") : "warn");
+  const glyph = byId("status-glyph");
+  glyph.className = `status-glyph ${approved ? (allOk ? "good" : "warn") : (live ? "bad" : "")}`;
+  glyph.textContent = approved ? (allOk ? "✓" : "!") : (live ? "✕" : "!");
+  setText("status-title", live ? (approved ? "FIPS mode is on" : "FIPS mode is off") : "Veloce agent is not running");
+  // A raw agent error ("veloce: cannot connect ...") goes to Details.
+  const agentError = !live && String(snapshot.message || "").startsWith("veloce") ? snapshot.message : "";
+  setText("status-detail", live
+    ? (approved ? (allOk ? "All checks passed." : "Review the items below.") : `Runtime state: ${snapshot.state}`)
+    : (agentError ? "The agent on this computer did not answer." : snapshot.message));
 
-  const validation = snapshot.validation || {};
-  const items = Array.isArray(validation.items) ? validation.items : [];
-  const validationList = byId("validation-items");
-  validationList.replaceChildren();
-  setText("validation-source", snapshot.live ? "Live agent evidence" : "Recorded metadata only");
-  if (items.length) {
-    // One short line per check; hashes and environment are in the Module panel.
-    const find = (name) => items.find((i) => i.item === name);
-    const check = (title, ok, pass, fail) => renderValidationItem(validationList, title, ok ? pass : fail, "", ok ? "good" : "bad");
-    const mod = find("fips_module");
-    const ent = find("entropy_source");
-    const pqc = find("pqc_provider");
-    if (mod) check("FIPS 140-3 module", mod.status_code === 0 && mod.sha256_verified_before_load, "Hash verified, self-tests passed", "Hash or self-test failure");
-    if (ent) check("Entropy source", String(ent.health || "").startsWith("RCT"), "Health tests passing", "Health tests failed");
-    if (pqc) check("PQC provider", pqc.self_test === "passed", "Self-test passed", "Self-test failed");
-    if (find("operational_environment")) renderValidationItem(validationList, "Operating environment", "Compare with the tested list of certificate #4718", "", "");
-  } else {
-    renderValidationItem(validationList, "Native agent not connected",
-      "Start the Veloce runtime to obtain live evidence.", "", "");
-    if (record.fips_certificate) {
-      renderValidationItem(validationList, "Packaged module record",
-        `${record.source_version || "wolfCrypt"}; this record alone does not establish live approved mode.`,
-        record.sha256 || record.fips_certificate, "");
-    }
+  const list = byId("status-list");
+  list.replaceChildren();
+  const state = (ok) => (live ? (ok ? "good" : "bad") : "");
+  const word = (ok, pass) => (live ? (ok ? pass : "Failed") : "Not available");
+  addStatusRow(list, "FIPS module",
+    [moduleVersion && `wolfCrypt ${moduleVersion}`, certificate && `certificate ${certificate}`].filter(Boolean).join(" · "),
+    word(moduleOk, "Verified"), state(moduleOk));
+  addStatusRow(list, "Entropy", "", word(entropyOk, "Healthy"), state(entropyOk));
+  addStatusRow(list, "Post-quantum algorithms", "ML-KEM-768 · ML-DSA-65", word(pqcOk, "Ready"), state(pqcOk));
+  if (live) {
+    addStatusRow(list, "Operating environment", record.operating_environment || "",
+      `Compare with certificate ${certificate || "#4718"}`, "");
   }
 
   const recordList = byId("module-record");
   recordList.replaceChildren();
-  addRecordRow(recordList, "Library", record.library || (items.find((i) => i.item === "fips_module") || {}).library);
-  addRecordRow(recordList, "SHA-256", record.sha256 || (items.find((i) => i.item === "fips_module") || {}).sha256);
-  addRecordRow(recordList, "Environment", record.operating_environment || "Live platform record unavailable");
-  addRecordRow(recordList, "PQC boundary", (snapshot.pqc_record || {}).pqc_inside_fips_boundary === true ? "Inside the FIPS boundary" : "Outside the FIPS boundary of certificate #4718");
+  addRecordRow(recordList, "Library", record.library || mod.library);
+  addRecordRow(recordList, "SHA-256", record.sha256 || mod.sha256);
+  addRecordRow(recordList, "PQC boundary", (snapshot.pqc_record || {}).pqc_inside_fips_boundary === true ? "Inside the FIPS boundary" : `Outside the FIPS boundary of certificate ${certificate || "#4718"}`);
+  if (lastSelfTest) addRecordRow(recordList, "Self-tests", lastSelfTest);
+  if (agentError) addRecordRow(recordList, "Agent", agentError);
 }
 
+let fipsRefreshing = false;
+
 async function refreshFips() {
-  byId("refresh-fips").disabled = true;
+  if (fipsRefreshing) return;
+  fipsRefreshing = true;
   try {
     renderFips(await api("/api/fips"));
     await refreshCloud();
   } catch (error) {
     showToast(error.message);
   } finally {
-    byId("refresh-fips").disabled = false;
+    fipsRefreshing = false;
   }
 }
 
@@ -161,9 +167,13 @@ async function runSelfTests() {
   button.disabled = true;
   button.textContent = "Running…";
   try {
-    const result = await api("/api/fips/self-test", {method: "POST", body: "{}"});
-    byId("self-test-panel").classList.remove("hidden");
+    const response = await api("/api/fips/self-test", {method: "POST", body: "{}"});
+    const result = response.result || response;
+    const passed = ["casts", "entropy_health", "pqc_self_test"].every((name) => String(result[name] || "").startsWith("pass"));
+    lastSelfTest = `${passed ? "Passed" : "Failed"} at ${new Date().toLocaleTimeString()}`;
+    byId("self-test-output").classList.remove("hidden");
     setText("self-test-output", JSON.stringify(result, null, 2));
+    showToast(passed ? "Self-tests passed." : "Self-tests failed. See Details.", passed ? "success" : "error");
     await refreshFips();
   } catch (error) {
     showToast(error.message);
@@ -197,13 +207,14 @@ function renderCloud(snapshot) {
   const toggle = byId("mixin-toggle");
   toggle.checked = on;
   toggle.disabled = !live;
-  setText("mixin-label", on ? "Cloud entropy on" : "Cloud entropy off");
   let detail = "Optional input from Lightrider EMS";
-  if (!live) detail = "Requires the native agent";
-  else if (on && cloud.last_error) detail = mixed > 0 ? `Retrying: ${cloud.last_error}` : `Problem: ${cloud.last_error}`;
-  else if (on && mixed > 0) detail = `Connected, last packet ${formatAge(cloud.last_mixin_unix)}`;
-  else if (on) detail = "Connecting";
+  let dot = "off";
+  if (!live) detail = "Not available";
+  else if (on && cloud.last_error) { detail = mixed > 0 ? `Retrying: ${cloud.last_error}` : `Problem: ${cloud.last_error}`; dot = "bad"; }
+  else if (on && mixed > 0) { detail = `Connected, last packet ${formatAge(cloud.last_mixin_unix)}`; dot = "good"; }
+  else if (on) { detail = "Connecting"; dot = ""; }
   setText("mixin-detail", detail);
+  byId("mixin-dot").className = `status-dot ${dot}`;
 }
 
 async function refreshCloud() {
@@ -451,81 +462,126 @@ async function chooseFolder() {
 const shortPrint = (hex) => (hex ? `${hex.slice(0, 16)}…${hex.slice(-8)}` : "");
 const formatMicros = (us) => (us >= 1000 ? `${(us / 1000).toFixed(2)} ms` : `${us} µs`);
 
-function resetKex() {
-  ["kex-alice", "kex-bob", "kex-steps"].forEach((id) => byId(id).replaceChildren());
-  ["kex-msg-pk", "kex-msg-ct"].forEach((id) => byId(id).classList.remove("sent"));
-  setText("kex-msg-pk-detail", "Alice to Bob");
-  setText("kex-msg-ct-detail", "Bob to Alice");
-  setFlowState("kex-alice-state", "Waiting", "");
-  setFlowState("kex-bob-state", "Waiting", "");
-  ["kex-result", "kex-tamper", "kex-time"].forEach((id) => { setText(id, "—"); setValueState(id, ""); });
+// Key exchange (spec 6.4): this computer is one party. Messages move to the
+// other computer as text; the secret appears only as a confirmation code.
+let kexAvailable = true;
+let kexBusy = false;
+let kexOffer = null;
+let kexFileTarget = null;
+const kexResults = {start: null, respond: null};
+
+function syncKex() {
+  const role = byId("kex-respond").classList.contains("hidden") ? "start" : "respond";
+  const result = kexResults[role];
+  setText("kex-code", result ? result.confirmation_code : "—");
+  setValueState("kex-code", result ? "good" : "");
+  setText("kex-secret", result ? `${result.shared_secret_bytes} bytes` : "—");
+  setText("kex-time", result ? formatMicros(result.elapsed_us) : "—");
+  const idle = kexAvailable && !kexBusy;
+  byId("kex-create").disabled = !idle;
+  byId("kex-reply").disabled = !idle;
+  byId("kex-finish").disabled = !idle || !kexOffer;
+  byId("kex-offer-copy").disabled = byId("kex-offer-save").disabled = !kexOffer;
+  byId("kex-answer-copy").disabled = byId("kex-answer-save").disabled = !byId("kex-answer-out").value;
+  byId("kex-answer-open").disabled = byId("kex-offer-open").disabled = !kexAvailable;
 }
 
-function addKexStep(step, party, output) {
-  const row = document.createElement("tr");
-  row.append(cell(String(step.step)), cell(party), cell(step.operation), cell(formatMicros(step.elapsed_us)), cell(output));
-  byId("kex-steps").append(row);
+function setKexRole(role) {
+  byId("kex-start").classList.toggle("hidden", role !== "start");
+  byId("kex-respond").classList.toggle("hidden", role !== "respond");
+  [["kex-role-start", "start"], ["kex-role-respond", "respond"]].forEach(([id, name]) => {
+    byId(id).classList.toggle("active", role === name);
+    byId(id).setAttribute("aria-pressed", String(role === name));
+  });
+  syncKex();
 }
 
-async function runKeyExchange() {
-  if (kexRunning) return;
-  kexRunning = true;
-  const button = byId("run-kex");
-  button.disabled = true;
-  button.textContent = "Running…";
-  resetKex();
-  setText("kex-note", "Running");
+function showKexOffer(offer) {
+  kexOffer = offer;
+  byId("kex-offer-out").value = offer ? offer.message : "";
+  setText("kex-offer-note", offer
+    ? `${offer.public_key_bytes} bytes · SHA-256 ${shortPrint(offer.public_key_sha256)}`
+    : "The private key stays in the agent.");
+}
+
+async function kexStep(work) {
+  if (kexBusy) return;
+  kexBusy = true;
+  syncKex();
   try {
-    const run = await api("/api/kex/run", {method: "POST", body: "{}"});
-    const transcript = run.transcript;
-    const [keygen, encaps, decaps, tamper] = transcript.steps;
-    const pause = 520;
-
-    setFlowState("kex-alice-state", "Key pair ready", "good");
-    addRecordRow(byId("kex-alice"), "Private key", "Held by the agent");
-    addRecordRow(byId("kex-alice"), "Public key", `${keygen.public_key_bytes} bytes · ${shortPrint(keygen.public_key_sha256)}`);
-    addKexStep(keygen, "Alice", `Public key, ${keygen.public_key_bytes} bytes`);
-    await sleep(pause);
-
-    byId("kex-msg-pk").classList.add("sent");
-    setText("kex-msg-pk-detail", `${keygen.public_key_bytes} bytes · Alice to Bob`);
-    await sleep(pause);
-
-    setFlowState("kex-bob-state", "Secret derived", "good");
-    addRecordRow(byId("kex-bob"), "Received", `Public key ${shortPrint(keygen.public_key_sha256)}`);
-    addRecordRow(byId("kex-bob"), "Ciphertext", `${encaps.ciphertext_bytes} bytes · ${shortPrint(encaps.ciphertext_sha256)}`);
-    addRecordRow(byId("kex-bob"), "Shared secret", `${encaps.shared_secret_bytes} bytes · ${shortPrint(encaps.shared_secret_sha256)}`);
-    addKexStep(encaps, "Bob", `Ciphertext, ${encaps.ciphertext_bytes} bytes, and a ${encaps.shared_secret_bytes}-byte secret`);
-    await sleep(pause);
-
-    byId("kex-msg-ct").classList.add("sent");
-    setText("kex-msg-ct-detail", `${encaps.ciphertext_bytes} bytes · Bob to Alice`);
-    await sleep(pause);
-
-    setFlowState("kex-alice-state", "Secret derived", "good");
-    addRecordRow(byId("kex-alice"), "Received", `Ciphertext ${shortPrint(encaps.ciphertext_sha256)}`);
-    addRecordRow(byId("kex-alice"), "Shared secret", `${decaps.shared_secret_bytes} bytes · ${shortPrint(decaps.shared_secret_sha256)}`);
-    addKexStep(decaps, "Alice", `The same ${decaps.shared_secret_bytes}-byte secret`);
-    await sleep(pause);
-
-    setText("kex-result", transcript.secrets_match ? "Match" : "Mismatch");
-    setValueState("kex-result", transcript.secrets_match ? "good" : "bad");
-    setText("kex-result-detail", `SHA-256 ${shortPrint(decaps.shared_secret_sha256)}`);
-    addKexStep(tamper, "Alice", transcript.tamper_rejected ? "A different value: altered ciphertext rejected" : "The original secret: tampering not detected");
-    setText("kex-tamper", transcript.tamper_rejected ? "Rejected" : "Not detected");
-    setValueState("kex-tamper", transcript.tamper_rejected ? "good" : "bad");
-    setText("kex-tamper-detail", "One ciphertext bit flipped");
-    setText("kex-time", formatMicros(keygen.elapsed_us + encaps.elapsed_us + decaps.elapsed_us));
-    setText("kex-note", `${transcript.algorithm} · ${new Date().toLocaleTimeString()}`);
+    await work();
   } catch (error) {
-    setText("kex-note", "Not available");
-    setText("kex-message", error.message);
     showToast(error.message);
   } finally {
-    kexRunning = false;
-    button.disabled = false;
-    button.textContent = "Run key exchange";
+    kexBusy = false;
+    syncKex();
   }
+}
+
+const kexCreate = () => kexStep(async () => {
+  kexResults.start = null;
+  byId("kex-answer-in").value = "";
+  showKexOffer(await api("/api/kex/offer", {method: "POST", body: "{}"}));
+});
+
+const kexFinish = () => kexStep(async () => {
+  const message = byId("kex-answer-in").value;
+  kexResults.start = await api("/api/kex/finish", {method: "POST", body: JSON.stringify({message})});
+  showKexOffer(null);
+});
+
+const kexReply = () => kexStep(async () => {
+  const message = byId("kex-offer-in").value;
+  const answer = await api("/api/kex/respond", {method: "POST", body: JSON.stringify({message})});
+  kexResults.respond = answer;
+  byId("kex-answer-out").value = answer.message;
+  setText("kex-answer-note", `${answer.ciphertext_bytes} bytes · SHA-256 ${shortPrint(answer.ciphertext_sha256)}`);
+});
+
+async function copyKexText(id) {
+  const field = byId(id);
+  try {
+    await navigator.clipboard.writeText(field.value);
+  } catch (error) {
+    field.select();
+    document.execCommand("copy");
+  }
+  showToast("Copied.", "success");
+}
+
+function saveKexText(id, name) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([`${byId(id).value}\n`], {type: "text/plain"}));
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function openKexFile(target) {
+  kexFileTarget = target;
+  byId("kex-file").value = "";
+  byId("kex-file").click();
+}
+
+async function readKexFile() {
+  const file = byId("kex-file").files[0];
+  if (!file || !kexFileTarget) return;
+  if (file.size > 16384) { showToast("This file is not a Veloce key-exchange message."); return; }
+  byId(kexFileTarget).value = (await file.text()).trim();
+}
+
+async function refreshKex() {
+  try {
+    const state = await api("/api/kex/state");
+    kexAvailable = state.available;
+    if (!kexAvailable) setText("kex-message", "Not available: this build does not include the Veloce runtime.");
+    showKexOffer(state.offer);
+  } catch (error) {
+    showToast(error.message);
+  }
+  syncKex();
 }
 
 async function initialize() {
@@ -533,19 +589,19 @@ async function initialize() {
   try {
     const info = await api("/api/platform");
     setText("platform-label", `${info.platform} ${info.machine}\nVeloce Desktop ${info.app_version}`);
-    if (!info.veloce_cli_available) {
-      byId("run-kex").disabled = true;
-      setText("kex-message", "Not available: this build does not include the Veloce runtime.");
-    }
   } catch (error) {
     showToast(error.message);
   }
+  await refreshKex();
   await refreshOverview();
   await refreshFips();
 }
 
 document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", () => switchPage(item.dataset.page)));
-byId("refresh-fips").addEventListener("click", refreshFips);
+// The dashboard keeps itself current; there is no refresh control.
+window.setInterval(() => {
+  if (document.visibilityState === "visible" && byId("dashboard-page").classList.contains("active")) refreshFips();
+}, 60000);
 byId("run-self-test").addEventListener("click", runSelfTests);
 byId("mixin-toggle").addEventListener("change", toggleMixin);
 byId("activate-key").addEventListener("click", activateKey);
@@ -554,7 +610,18 @@ byId("check-key").addEventListener("click", () => licenseAction("/api/license/ch
 byId("remove-key").addEventListener("click", () => licenseAction("/api/license/remove", "API key removed. qSearch is locked."));
 byId("choose-folder").addEventListener("click", chooseFolder);
 byId("rescan").addEventListener("click", rescan);
-byId("run-kex").addEventListener("click", runKeyExchange);
+byId("kex-role-start").addEventListener("click", () => setKexRole("start"));
+byId("kex-role-respond").addEventListener("click", () => setKexRole("respond"));
+byId("kex-create").addEventListener("click", kexCreate);
+byId("kex-finish").addEventListener("click", kexFinish);
+byId("kex-reply").addEventListener("click", kexReply);
+byId("kex-offer-copy").addEventListener("click", () => copyKexText("kex-offer-out"));
+byId("kex-answer-copy").addEventListener("click", () => copyKexText("kex-answer-out"));
+byId("kex-offer-save").addEventListener("click", () => saveKexText("kex-offer-out", "veloce-public-key.txt"));
+byId("kex-answer-save").addEventListener("click", () => saveKexText("kex-answer-out", "veloce-ciphertext.txt"));
+byId("kex-offer-open").addEventListener("click", () => openKexFile("kex-offer-in"));
+byId("kex-answer-open").addEventListener("click", () => openKexFile("kex-answer-in"));
+byId("kex-file").addEventListener("change", readKexFile);
 byId("open-report").addEventListener("click", async () => {
   try { await api("/api/qsearch/open-report", {method: "POST", body: "{}"}); }
   catch (error) { showToast(error.message); }

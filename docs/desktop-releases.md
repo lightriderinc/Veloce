@@ -13,16 +13,17 @@ The UI provides:
 - the CBOM view: readiness, cryptographic assets with migration priority and
   recommended replacement, blind spots when a run reports any, and a
   collapsed findings table;
-- a Key exchange page that runs ML-KEM-768 between two local parties and
-  shows the result as fingerprints (full-runtime packages only);
+- a Key exchange page that runs one party of an ML-KEM-768 exchange with a
+  second computer, with the two messages moved as text or files and a
+  confirmation code on both screens (full-runtime packages only);
 - generated JSON, CSV, CycloneDX 1.6, evaluation, M-23-02, workbook, and
   executive-summary reports under `Documents/Veloce Reports/automatic`;
-- a dashboard with live Veloce agent status: approved mode, FIPS module
-  version and certificate, entropy health, PQC provider self-test state, one
-  line per validation check, and the module record (library, SHA-256,
-  environment, PQC boundary);
-- an on-demand **Run self-tests** button;
-- the cloud entropy switch with one state line, on the dashboard.
+- a dashboard with one status line (FIPS mode on, off, or no agent) and one
+  list: FIPS module, entropy, post-quantum algorithms, operating
+  environment, and the cloud entropy switch. The library file, the module
+  SHA-256, the PQC boundary statement, and the last self-test result are
+  under **Details**;
+- an on-demand **Run self-tests** button.
 
 The interface has three pages (Dashboard, qSearch, Key exchange). Entropy
 provider detail is not displayed; it is available from `veloce diag`.

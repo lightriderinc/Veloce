@@ -46,8 +46,12 @@ EMS.
   include project folders. The page shows the cryptographic assets, their
   migration priority, and the recommended replacement. `Open report folder`
   shows the reports under `Documents\Veloce Reports\automatic`.
-- **Key exchange**: runs an ML-KEM-768 key exchange when the Veloce FIPS
-  runtime is installed; discovery-only downloads show it as unavailable.
+- **Key exchange**: this computer is one party of an ML-KEM-768 key
+  exchange with a second computer that also runs Veloce Desktop. Choose
+  **Start** on one and **Respond** on the other, move the two text messages
+  by copy and paste or as saved files, and compare the confirmation code on
+  both screens. It needs the Veloce FIPS runtime on both computers;
+  discovery-only downloads show it as unavailable.
 - **Dashboard**: this page shows live data only
   when the Veloce FIPS runtime is installed. Release packages downloaded
   from GitHub are discovery-only, so it displays `Agent unavailable` and

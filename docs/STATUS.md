@@ -1,6 +1,6 @@
 # Veloce V1 status: pre-release
 
-Spec: plan/veloce-engineering-guide.pdf (v0.5, 2026-11-28).
+Spec: plan/veloce-engineering-guide.pdf (v0.7, 2026-11-29).
 Date: 2026-11-27. Version: 1.3.0 plus the unreleased changes below. Platform
 validated by this run: Linux x86-64. Gate battery: `bash scripts/run_gates.sh`,
 92 tests, all passing.
@@ -34,12 +34,18 @@ was changed; these changes are not in a published release.
    schema rejects; the new output was validated against that schema by hand
    on 2026-11-27 (0 errors). The schema files are not vendored, so the gate
    battery checks the structure, not the schema.
-4. **Key-exchange page (spec 6.4).** `veloce --json kex-demo` runs
-   ML-KEM-768 key generation, encapsulation, decapsulation, and a tampered
-   ciphertext check through the agent and prints lengths, timings, and
-   SHA-256 fingerprints only. The desktop Key exchange page shows the two
-   parties, the two messages on the channel, and the result. It needs the
-   agent, so discovery-only packages show it as unavailable.
+4. **Key-exchange page (spec 6.4, revised 2026-11-28).** The desktop Key
+   exchange page runs one party of an ML-KEM-768 exchange; the other party
+   runs Veloce Desktop on a second computer. The public-key and ciphertext
+   messages move as copied text or as a saved file
+   (`VELOCE-KEX1.<PK|CT>.<base64url>.<check>`), and both screens show the
+   same 12-digit confirmation code. CLI: `veloce --json kex-offer`,
+   `kex-respond <message>`, `kex-finish <handle> <message>`, `kex-cancel
+   <handle>`. `veloce --json kex-demo` still runs both parties on one agent
+   (lengths, timings, fingerprints only) and is the gate reference. The page
+   needs the agent on both computers, so discovery-only packages show it as
+   unavailable. Verified on Linux with two agents and two desktop instances
+   in headless Chromium; not yet run on Windows or macOS.
 5. **Gates.** `tests/test_desktop.py` (API key, automatic discovery, key
    exchange model), `tests/test_gate_g2_qsearch.py` (evaluation, CycloneDX
    components, automatic mode), `tests/test_gate_g3_kex.py` (live agent).
@@ -52,6 +58,13 @@ was changed; these changes are not in a published release.
    entropy health value and the cloud entropy switch with one state line. The
    priority rule is stated in one line under the CBOM table. Provider detail
    remains available from `veloce diag`; the report files are unchanged.
+
+7. **Single-list dashboard (2026-11-29, spec 6.3).** The dashboard is one
+   status line, one list (FIPS module, entropy, post-quantum algorithms,
+   operating environment, cloud entropy switch), and a collapsed Details
+   section. The four value cards, the validation panel, the module panel,
+   and the Refresh button were removed; the page refreshes itself every 60
+   seconds while visible.
 
 Open items from this change: a signed entitlement endpoint on the EMS to
 replace the one-byte check; whether the `qsearch` and `veloce scan` command

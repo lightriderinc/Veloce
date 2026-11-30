@@ -495,29 +495,116 @@ def test_watch_folder_rules(desktop, tmp_path, monkeypatch):
 
 # ------------------------------------------------ key exchange (spec 6.4)
 
+KEX_PK = "VELOCE-KEX1.PK." + "A" * 1579 + ".0123abcd"
+KEX_CT = "VELOCE-KEX1.CT." + "B" * 1451 + ".89ef4567"
+KEX_HANDLE = "vlk-" + "0f" * 16
+
+
 def test_key_exchange_needs_the_runtime(desktop, monkeypatch):
     monkeypatch.setattr(veloce_desktop, "find_tool", lambda *_: None)
     monkeypatch.setattr(desktop, "_release_manifest",
                         lambda: {"mode": "discovery-only"})
+    assert desktop.kex_state() == {"available": False, "offer": None}
     with pytest.raises(RuntimeError, match="discovery-only"):
-        desktop.run_key_exchange()
+        desktop.kex_offer()
 
 
-def test_key_exchange_returns_transcript_and_boundary_context(desktop, monkeypatch):
-    monkeypatch.setattr(veloce_desktop, "find_tool",
-                        lambda *_: Path("/opt/veloce/bin/veloce"))
-    monkeypatch.setattr(veloce_desktop, "load_record",
-                        lambda _: {"pqc_inside_fips_boundary": False})
+@pytest.fixture()
+def kex_cli(desktop, monkeypatch):
+    """A recorded stand-in for the CLI's one-party key-exchange commands."""
+    calls = []
 
     def fake_command(command, timeout=20):
-        if command[-1] == "kex-demo":
-            return {"format": "veloce-kex-demo/1", "secrets_match": True}
-        return {"approved_mode": True,
-                "entropy": {"source_kind": "cpu-rdseed", "healthy": True}}
+        calls.append(command[2:])
+        name = command[2]
+        if name == "kex-offer":
+            return {"format": "veloce-kex-offer/1", "algorithm": "ML-KEM-768",
+                    "standard": "FIPS 203", "role": "initiator",
+                    "elapsed_us": 90, "public_key_bytes": 1184,
+                    "public_key_sha256": "ab" * 32, "message": KEX_PK,
+                    "private_key_handle": KEX_HANDLE}
+        if name == "kex-respond":
+            return {"format": "veloce-kex-answer/1", "role": "responder",
+                    "elapsed_us": 70, "ciphertext_bytes": 1088,
+                    "ciphertext_sha256": "cd" * 32, "shared_secret_bytes": 32,
+                    "confirmation_code": "4F2A-91C3-77B0", "message": KEX_CT}
+        if name == "kex-finish":
+            return {"format": "veloce-kex-result/1", "role": "initiator",
+                    "elapsed_us": 80, "shared_secret_bytes": 32,
+                    "confirmation_code": "4F2A-91C3-77B0", "key_released": True}
+        return {"released": True}
 
+    monkeypatch.setattr(veloce_desktop, "find_tool",
+                        lambda *_: Path("/opt/veloce/bin/veloce"))
     monkeypatch.setattr(veloce_desktop, "run_json_command", fake_command)
-    run = desktop.run_key_exchange()
-    assert run["transcript"]["secrets_match"] is True
-    assert run["context"] == {"approved_mode": True, "entropy_healthy": True,
-                              "entropy_source_kind": "cpu-rdseed",
-                              "pqc_inside_fips_boundary": False}
+    return calls
+
+
+def test_initiator_keeps_the_key_handle_and_finishes_with_the_reply(desktop, kex_cli):
+    offer = desktop.kex_offer()
+    assert offer["message"] == KEX_PK and offer["public_key_bytes"] == 1184
+    # The handle stays in the desktop process: not in the reply, not in state.
+    assert KEX_HANDLE not in json.dumps(offer)
+    state = desktop.kex_state()
+    assert state["available"] is True and state["offer"] == offer
+    assert KEX_HANDLE not in json.dumps(state)
+
+    # A pasted message may carry line breaks and spaces.
+    wrapped = "\n".join(KEX_CT[i:i + 64] for i in range(0, len(KEX_CT), 64))
+    result = desktop.kex_finish(f"  {wrapped}\n")
+    assert result["confirmation_code"] == "4F2A-91C3-77B0"
+    assert kex_cli[-1] == ["kex-finish", KEX_HANDLE, KEX_CT]
+    assert desktop.kex_state()["offer"] is None
+
+
+def test_responder_needs_only_the_public_key_message(desktop, kex_cli):
+    answer = desktop.kex_respond(KEX_PK)
+    assert answer["message"] == KEX_CT
+    assert answer["confirmation_code"] == "4F2A-91C3-77B0"
+    assert kex_cli == [["kex-respond", KEX_PK]]
+
+
+def test_key_exchange_refuses_text_that_is_not_the_expected_message(desktop, kex_cli):
+    for text in ("", "-", "--json", "hello", KEX_PK[:-1], KEX_PK + " extra"):
+        with pytest.raises(ValueError, match="not a Veloce key-exchange message"):
+            desktop.kex_respond(text)
+    with pytest.raises(ValueError, match="public-key message is expected"):
+        desktop.kex_respond(KEX_CT)
+    with pytest.raises(ValueError, match="Create a key pair"):
+        desktop.kex_finish(KEX_CT)
+    desktop.kex_offer()
+    with pytest.raises(ValueError, match="ciphertext message is expected"):
+        desktop.kex_finish(KEX_PK)
+    # Nothing reached the CLI except the offer.
+    assert kex_cli == [["kex-offer"]]
+
+
+def test_a_new_key_pair_and_shutdown_release_the_pending_one(desktop, kex_cli):
+    desktop.kex_offer()
+    desktop.kex_offer()
+    assert kex_cli == [["kex-offer"], ["kex-cancel", KEX_HANDLE], ["kex-offer"]]
+    desktop.request_shutdown()
+    assert kex_cli[-1] == ["kex-cancel", KEX_HANDLE]
+    assert desktop.kex_state()["offer"] is None
+
+
+def test_cli_refusals_and_a_lost_key_are_input_errors(desktop, kex_cli, monkeypatch):
+    desktop.kex_offer()
+
+    def refuse(command, timeout=20):
+        raise RuntimeError("veloce kex: the message is incomplete or was "
+                           "altered; copy it again")
+
+    monkeypatch.setattr(veloce_desktop, "run_json_command", refuse)
+    with pytest.raises(ValueError, match="The message is incomplete"):
+        desktop.kex_finish(KEX_CT)
+    assert desktop.kex_state()["offer"] is not None, "the key pair stays usable"
+
+    def lost(command, timeout=20):
+        raise RuntimeError("veloce kex: mlkem_decapsulate failed: "
+                           "unknown ML-KEM key handle")
+
+    monkeypatch.setattr(veloce_desktop, "run_json_command", lost)
+    with pytest.raises(ValueError, match="no longer holds this key pair"):
+        desktop.kex_finish(KEX_CT)
+    assert desktop.kex_state()["offer"] is None
