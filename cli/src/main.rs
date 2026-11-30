@@ -568,7 +568,7 @@ fn kex_arg(args: &[String], index: usize, usage: &str) -> String {
         // "-" reads the value from standard input.
         Some(v) if v == "-" => {
             let mut text = String::new();
-            if std::io::stdin().read_to_string(&mut text).is_err() {
+            if std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).is_err() {
                 kex_fail("cannot read standard input");
             }
             text
