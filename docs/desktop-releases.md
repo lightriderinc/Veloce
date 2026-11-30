@@ -6,19 +6,27 @@ on macOS starts a loopback-only UI and opens it in the default browser.
 
 The UI provides:
 
-- a folder picker and **Start qSearch** button;
-- finding counts, risk classification, algorithm visualization, and a findings
-  table;
-- generated JSON, CSV, CycloneDX 1.6, M-23-02, workbook, and executive-summary
-  reports under `Documents/Veloce Reports`;
-- live Veloce agent status, FIPS module version and certificate, pre-load
-  SHA-256 verification, module status, CAST results, local entropy verification
-  counters, and PQC provider self-test state;
-- an on-demand **Run self-tests** button;
-- an Entropy page written for administrators: the flow from hardware
-  source through health checks and the FIPS generator to keys, each with a
-  plain-language state, the cloud entropy switch with connection status,
-  and a collapsed technical-details section.
+- qSearch, enabled by a Lightrider API key: enter the key once on the qSearch
+  page; it is checked with the Lightrider EMS and stored for the current user;
+- automatic discovery: once the key is active, the host inventory and any
+  watched folders are scanned at launch and daily, with no button to press;
+- the CBOM view: readiness, cryptographic assets with migration priority and
+  recommended replacement, blind spots when a run reports any, and a
+  collapsed findings table;
+- a Key exchange page that runs one party of an ML-KEM-768 exchange with a
+  second computer, with the two messages moved as text or files and a
+  confirmation code on both screens (full-runtime packages only);
+- generated JSON, CSV, CycloneDX 1.6, evaluation, M-23-02, workbook, and
+  executive-summary reports under `Documents/Veloce Reports/automatic`;
+- a dashboard with one status line (FIPS mode on, off, or no agent) and one
+  list: FIPS module, entropy, post-quantum algorithms, operating
+  environment, and the cloud entropy switch. The library file, the module
+  SHA-256, the PQC boundary statement, and the last self-test result are
+  under **Details**;
+- an on-demand **Run self-tests** button.
+
+The interface has three pages (Dashboard, qSearch, Key exchange). Entropy
+provider detail is not displayed; it is available from `veloce diag`.
 
 The interface does not perform cryptography. It invokes the native qSearch
 binary and reads validation evidence from the local Veloce agent through the
@@ -56,9 +64,12 @@ exactly one mode.
 ### Full runtime
 
 A full-runtime release contains qSearch, the CLI, the platform-native agent,
-the FIPS shared library, the PQC provider, and both build records. When the UI
-cannot reach an existing agent, it starts the packaged agent for the current
-user with EMS disabled and then obtains fresh runtime evidence.
+the FIPS shared library, the PQC provider, and both build records. The agent
+starts with the application: at launch the desktop reuses an agent that
+already answers, and otherwise starts the packaged agent for the current user
+with EMS disabled. A dashboard request that arrives during the start waits for
+it and then obtains fresh runtime evidence. The agent keeps running after
+`Quit Veloce`.
 
 The dashboard reports approved mode only when all of the following come from a
 live agent response:
@@ -73,7 +84,7 @@ live agent response:
 
 Recorded metadata alone never turns the dashboard green.
 
-Cloud entropy: the switch on the Entropy page enables the EMS connection
+Cloud entropy: the switch on the dashboard enables the EMS connection
 and the mix-in together (`veloce ems on`, `veloce mixin on`). The packaged
 agent configuration points at `https://ems.lightriderinc.com` with the
 service key pinned; the connection is off until the administrator turns it

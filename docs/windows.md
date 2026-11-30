@@ -176,8 +176,8 @@ step 8 is the acceptance check.
 
 | Delivery | Start |
 |---|---|
-| MSI | Start Menu, `Veloce Desktop`; the UI starts the packaged agent for the signed-in user with EMS disabled |
-| Portable ZIP | Extract and run `Veloce.exe` |
+| MSI | Start Menu, `Veloce Desktop`; a full-runtime package starts the agent at application launch for the signed-in user with EMS disabled |
+| Portable ZIP | Extract and run `Veloce.exe`; same agent start as the MSI |
 | Runtime bundle | `powershell -ExecutionPolicy Bypass -File installer\veloce-fire-up.ps1`; `-Stop` stops the recorded agent |
 
 The launcher writes `%LOCALAPPDATA%\Lightrider\Veloce\agent.json`, starts

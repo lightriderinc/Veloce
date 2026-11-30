@@ -101,8 +101,9 @@ The manual two-host ML-DSA/ML-KEM interoperability procedure is in
 
 ## Desktop UI (Windows and macOS)
 
-Veloce Desktop provides a click-to-scan qSearch interface and a live FIPS/PQC
-validation dashboard in a clean, system-appearance-aware interface built on
+Veloce Desktop provides qSearch (enabled by a Lightrider API key, then run
+automatically, with a CBOM and evaluation view), an ML-KEM-768 key-exchange
+page, and a live FIPS/PQC validation dashboard in a clean, system-appearance-aware interface built on
 the Lightrider gradient palette. Native builders produce a Windows
 executable/ZIP/MSI and a macOS app/DMG. See
 [`docs/desktop-releases.md`](docs/desktop-releases.md) for full-runtime and

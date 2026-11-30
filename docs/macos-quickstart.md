@@ -44,16 +44,27 @@ On macOS 14 and earlier, Control-click Veloce and choose `Open` instead.
 
 ## 4. Use
 
-Veloce Desktop starts a local service on this computer only and opens your
-browser. Nothing listens on the network, and no scanned content leaves the
-machine.
+Veloce Desktop starts a local service on this computer only and opens its
+own window (it uses Google Chrome or Microsoft Edge for the window; without it, the page
+opens as a tab of your default browser). Nothing listens on the network, and no scanned content leaves the
+machine. The only outbound request is the API-key check with the Lightrider
+EMS.
 
-- **qSearch**: choose a folder, click `Start qSearch`, and read the counts,
-  algorithm chart, and findings table. `Open report folder` shows the
-  reports under `Documents/Veloce Reports`.
-- **Security dashboard** and **Entropy**: live data appears only when the
-  Veloce FIPS runtime is installed. Release downloads are discovery-only and
-  show `Agent unavailable` and `No live data`; that is expected.
+- **qSearch**: enter your Lightrider API key and click `Activate`. This is
+  the only step that needs an internet connection. Discovery of this computer
+  then starts by itself and repeats at every launch; use `Add folder` to
+  include project folders. The page shows the cryptographic assets, their
+  migration priority, and the recommended replacement. `Open report folder`
+  shows the reports under `Documents/Veloce Reports/automatic`.
+- **Key exchange**: this computer is one party of an ML-KEM-768 key
+  exchange with a second computer that also runs Veloce Desktop. Choose
+  **Start** on one and **Respond** on the other, move the two text messages
+  by copy and paste or as saved files, and compare the confirmation code on
+  both screens. It needs the Veloce FIPS runtime on both computers;
+  discovery-only downloads show it as unavailable.
+- **Dashboard**: live status appears only when the Veloce FIPS runtime (the
+  agent) is installed. Discovery-only downloads show `Veloce agent is not
+  running` and a disabled cloud entropy switch; that is expected.
 
 Click `Quit Veloce` in the sidebar to stop the local service.
 

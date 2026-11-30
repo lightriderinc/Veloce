@@ -2,6 +2,7 @@
 // certificate collectors with Lightrider-owned normalization,
 // classification, CBOM generation, risk prioritization and reporting.
 // Fully offline; runs outside the FIPS boundary; std-only build.
+mod evaluation;
 mod json;
 mod patterns;
 mod sha256;
@@ -17,6 +18,39 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const VERSION: &str = "1.3.0";
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+// Bytes read from a file of unknown type to decide whether it is PEM text.
+const SNIFF_BYTES: usize = 8192;
+
+// Relevance rules of the source collector (spec 4.8). A file is read in
+// full only when its name says it can hold source code, configuration, or
+// PEM material. Everything else is skipped without being opened, except a
+// file of unknown type, whose first SNIFF_BYTES decide.
+
+// Text containers of certificates and keys.
+const PEM_EXTS: &[&str] = &["pem", "crt", "cer", "key", "csr", "pub", "p7b", "p7c", "ca-bundle"];
+
+// Never source or PEM text: media, archives, executables, documents, data.
+const SKIP_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "bmp", "ico", "icns", "tif", "tiff", "webp", "heic", "psd",
+    "svg", "mp3", "wav", "flac", "ogg", "m4a", "aac", "mp4", "mov", "avi", "mkv", "webm",
+    "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "jar", "war", "whl", "deb",
+    "rpm", "msi", "dmg", "iso", "cab", "apk", "exe", "dll", "so", "dylib", "a", "o", "obj",
+    "lib", "bin", "class", "pyc", "pyo", "wasm", "node", "pdb", "pdf", "doc", "docx", "xls",
+    "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub", "ttf", "otf", "woff", "woff2", "eot",
+    "db", "sqlite", "sqlite3", "mdb", "parquet", "npy", "npz", "pkl", "h5", "pt", "onnx",
+    "lock", "map", "log", "csv", "tsv", "html", "htm", "css", "ipynb", "po", "mo",
+];
+
+// Directories that hold dependencies, caches, or build output, never the
+// scanned party's own source. Compared case-insensitively.
+const SKIP_DIRS: &[&str] = &[
+    ".git", ".hg", ".svn", "node_modules", "target", "__pycache__", ".venv", "venv", ".tox",
+    "build", "dist", ".cache", ".npm", ".yarn", ".pnpm-store", ".cargo", ".rustup", ".gradle",
+    ".m2", ".nuget", ".conda", "site-packages", "dist-packages", ".next", ".nuxt",
+    ".terraform", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".idea", ".vscode",
+    "pods", "deriveddata", ".trash", "$recycle.bin", "appdata", "library",
+    "system volume information",
+];
 
 #[derive(Default)]
 struct Stats {
@@ -24,6 +58,8 @@ struct Stats {
     files_scanned: u64,
     skipped_large: u64,
     skipped_binary: u64,
+    // Not opened, or closed after the first SNIFF_BYTES: not a relevant type.
+    skipped_irrelevant: u64,
 }
 
 #[derive(Clone)]
@@ -38,6 +74,7 @@ pub struct Finding {
     pub provenance: String, // spec 4.3 provenance label
     pub confidence: String,
     pub last_observed: u64,
+    pub collector: String, // host | source (spec 4.8 automatic mode)
 }
 
 fn banner(quiet: bool) {
@@ -47,22 +84,39 @@ fn banner(quiet: bool) {
     eprintln!("qSearch {} | Lightrider Inc Veloce PQC SDK", VERSION);
 }
 
+fn usage() -> ! {
+    eprintln!(
+        "usage: qsearch scan <path> [--out DIR] \
+         [--merge-agent-cbom FILE] [--quiet]\n       \
+         qsearch system [--out DIR] [--quiet]\n       \
+         qsearch auto [--root DIR]... [--no-system] [--out DIR] \
+         [--merge-agent-cbom FILE] [--quiet]"
+    );
+    std::process::exit(2);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut root: Option<PathBuf> = None;
+    let mut roots: Vec<PathBuf> = Vec::new();
     let mut out_dir = PathBuf::from("qsearch-out");
     let mut merge_cbom: Option<PathBuf> = None;
     let mut quiet = false;
-    let mut mode_system = false;
+    let mut with_system = true;
+    let mut mode = "scan";
     let mut i = 1;
     if args.len() > 1 && args[1] == "scan" {
         i = 2;
     } else if args.len() > 1 && args[1] == "system" {
-        mode_system = true;
+        mode = "system";
+        i = 2;
+    } else if args.len() > 1 && args[1] == "auto" {
+        mode = "auto";
         i = 2;
     }
     while i < args.len() {
         match args[i].as_str() {
+            "--out" | "--merge-agent-cbom" | "--root" if i + 1 >= args.len() => usage(),
             "--out" => {
                 i += 1;
                 out_dir = PathBuf::from(&args[i]);
@@ -71,6 +125,11 @@ fn main() {
                 i += 1;
                 merge_cbom = Some(PathBuf::from(&args[i]));
             }
+            "--root" => {
+                i += 1;
+                roots.push(PathBuf::from(&args[i]));
+            }
+            "--no-system" => with_system = false,
             "--quiet" | "--json" => quiet = true,
             a if !a.starts_with('-') && root.is_none() => {
                 root = Some(PathBuf::from(a));
@@ -79,54 +138,69 @@ fn main() {
         }
         i += 1;
     }
-    let root = match (mode_system, root) {
-        (true, r) => r.unwrap_or_else(default_system_root),
-        (false, Some(r)) => r,
-        (false, None) => {
-            eprintln!(
-                "usage: qsearch scan <path> [--out DIR] \
-                 [--merge-agent-cbom FILE] [--quiet]\n       \
-                 qsearch system [--out DIR] [--quiet]"
-            );
-            std::process::exit(2);
+    // Scope: what this run covers. `auto` is the automatic discovery mode
+    // (spec 4.8): the host inventory plus every watched folder, one report.
+    let scope: String = match mode {
+        "system" => root.unwrap_or_else(default_system_root).display().to_string(),
+        "auto" => {
+            if !with_system && roots.is_empty() {
+                usage();
+            }
+            let mut parts: Vec<String> = Vec::new();
+            if with_system {
+                parts.push("host inventory".to_string());
+            }
+            parts.extend(roots.iter().map(|r| r.display().to_string()));
+            parts.join("; ")
         }
+        _ => match root {
+            Some(r) => {
+                roots.push(r.clone());
+                r.display().to_string()
+            }
+            None => usage(),
+        },
     };
     banner(quiet);
 
     let started = std::time::Instant::now();
     let started_epoch = now();
-    let mode = if mode_system { "system" } else { "scan" };
     let mut findings: Vec<Finding> = Vec::new();
     let mut stats = Stats::default();
-    if mode_system {
+    if mode == "system" || (mode == "auto" && with_system) {
         // Host collector: crypto modules present on this machine
         // (libraries, kernel, SSH, cert stores, configs, processes).
         system::collect(&mut findings);
         stats.files_scanned = findings.len() as u64;
         stats.files_seen = stats.files_scanned;
-    } else {
-        walk(&root, &mut |path| {
-            scan_file(path, &mut findings, &mut stats);
-        });
+    }
+    if mode != "system" {
+        for r in &roots {
+            walk(r, &mut |path| {
+                scan_file(path, &mut findings, &mut stats);
+            });
+        }
     }
     let files_scanned = stats.files_scanned;
 
     fs::create_dir_all(&out_dir).expect("cannot create output directory");
     let agent_records = merge_cbom.and_then(|p| fs::read_to_string(p).ok());
 
-    write_json(&out_dir, &findings, files_scanned, &root, &agent_records);
+    write_json(&out_dir, &findings, files_scanned, &scope, mode, &agent_records);
     write_csv(&out_dir, &findings);
     write_cyclonedx(&out_dir, &findings);
-    write_m2302(&out_dir, &findings, &root);
-    write_summary(&out_dir, &findings, files_scanned, &root);
-    workbook::write_discovery_findings(&out_dir, &findings, mode, VERSION, started_epoch);
+    write_m2302(&out_dir, &findings, &scope);
+    let eval = evaluation::evaluate(&findings);
+    evaluation::write(&out_dir, &eval, &scope, mode, VERSION, now());
+    write_summary(&out_dir, &findings, files_scanned, &scope, &eval);
+    workbook::write_discovery_findings(&out_dir, &findings, VERSION, started_epoch);
     workbook::write_scanning_log(
         &out_dir,
         &findings,
         mode,
         VERSION,
         started_epoch,
-        &root.display().to_string(),
+        &scope,
         files_scanned,
     );
     write_run_log(
@@ -134,7 +208,7 @@ fn main() {
         &findings,
         &stats,
         mode,
-        &root,
+        &scope,
         started_epoch,
         started.elapsed(),
         agent_records.is_some(),
@@ -207,7 +281,7 @@ fn print_client_summary(out: &Path, findings: &[Finding], mode: &str) {
               \"Scanning Log\""
     );
     println!(
-        "  findings.json / findings.csv / cbom.cdx.json / \
+        "  findings.json / findings.csv / cbom.cdx.json / evaluation.json / \
               m2302-inventory.json"
     );
     println!("  qsearch-run.log                  runtime detail");
@@ -225,13 +299,19 @@ fn print_client_summary(out: &Path, findings: &[Finding], mode: &str) {
             "  qsearch scan /etc/ssl/certs --out certs-out    \
                   # per-certificate fingerprints"
         );
+    } else if mode == "auto" {
+        println!("  qsearch auto --root <dir> --out {}    # add a folder to the run", o);
     } else {
         println!(
             "  qsearch system --out host-inventory    # crypto modules \
                   installed on this host"
         );
     }
-    let target = if mode == "scan" { " <path>" } else { "" };
+    let target = match mode {
+        "scan" => " <path>",
+        "auto" => " --root <dir>",
+        _ => "",
+    };
     println!(
         "  veloce cbom > agent-cbom.json && qsearch {}{} \
               --merge-agent-cbom agent-cbom.json    # add agent runtime \
@@ -245,7 +325,7 @@ fn write_run_log(
     findings: &[Finding],
     stats: &Stats,
     mode: &str,
-    root: &Path,
+    scope: &str,
     started_epoch: u64,
     elapsed: std::time::Duration,
     merged: bool,
@@ -253,7 +333,7 @@ fn write_run_log(
     let mut log = String::new();
     log.push_str(&format!("qsearch {} run log\n", VERSION));
     log.push_str(&format!("mode: {}\n", mode));
-    log.push_str(&format!("root: {}\n", root.display()));
+    log.push_str(&format!("root: {}\n", scope));
     log.push_str(&format!(
         "started_unix: {} ({})\n",
         started_epoch,
@@ -271,6 +351,10 @@ fn write_run_log(
         "skipped_binary_or_unreadable: {}\n",
         stats.skipped_binary
     ));
+    log.push_str(&format!(
+        "skipped_not_relevant: {}\n",
+        stats.skipped_irrelevant
+    ));
     log.push_str(&format!("findings_total: {}\n", findings.len()));
     for class in ["quantum-vulnerable", "pqc-ready", "context"] {
         log.push_str(&format!(
@@ -285,7 +369,7 @@ fn write_run_log(
     log.push_str(&format!("agent_records_merged: {}\n", merged));
     log.push_str(
         "outputs: findings.json findings.csv cbom.cdx.json \
-                  m2302-inventory.json executive-summary.txt \
+                  m2302-inventory.json evaluation.json executive-summary.txt \
                   workbook-discovery-findings.csv workbook-scanning-log.csv\n",
     );
     log.push_str(
@@ -295,30 +379,30 @@ fn write_run_log(
     fs::write(out.join("qsearch-run.log"), log).expect("write qsearch-run.log");
 }
 
+// Depth-first walk of regular files. The entry type comes from the
+// directory listing (no extra system call per entry). Symbolic links are not
+// followed: a link can point outside the chosen folder or form a loop.
 fn walk(dir: &Path, f: &mut impl FnMut(&Path)) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
     };
     for entry in entries.flatten() {
+        let kind = match entry.file_type() {
+            Ok(k) => k,
+            Err(_) => continue,
+        };
+        if kind.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() {
-            if matches!(
-                name.as_str(),
-                ".git"
-                    | "node_modules"
-                    | "target"
-                    | "__pycache__"
-                    | ".venv"
-                    | "venv"
-                    | ".tox"
-                    | "build"
-            ) {
+        if kind.is_dir() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if SKIP_DIRS.contains(&name.as_str()) {
                 continue;
             }
             walk(&path, f);
-        } else if path.is_file() {
+        } else if kind.is_file() {
             f(&path);
         }
     }
@@ -340,8 +424,31 @@ fn mtime(path: &Path) -> u64 {
         .unwrap_or_else(now)
 }
 
+// True when the head of a file of unknown type is text that opens a PEM
+// block. Reads at most SNIFF_BYTES.
+fn head_is_pem(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; SNIFF_BYTES];
+    let n = match fs::File::open(path).and_then(|mut f| f.read(&mut head)) {
+        Ok(n) => n,
+        Err(_) => return false,
+    };
+    let head = &head[..n];
+    !head.contains(&0) && head.windows(11).any(|w| w == b"-----BEGIN ")
+}
+
 fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
     stats.files_seen += 1;
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let is_source = SOURCE_EXTS.contains(&ext.as_str());
+    let is_pem = PEM_EXTS.contains(&ext.as_str());
+    if !is_source && !is_pem && SKIP_EXTS.contains(&ext.as_str()) {
+        stats.skipped_irrelevant += 1;
+        return;
+    }
     let meta = match fs::metadata(path) {
         Ok(m) => m,
         Err(_) => {
@@ -353,10 +460,11 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
         stats.skipped_large += 1;
         return;
     }
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+    // Unknown type: read the head only, and continue only for PEM text.
+    if !is_source && !is_pem && !head_is_pem(path) {
+        stats.skipped_irrelevant += 1;
+        return;
+    }
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
         Err(_) => {
@@ -372,11 +480,16 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
         scan_pem_certs(path, &text, findings);
     }
 
-    if !SOURCE_EXTS.contains(&ext.as_str()) && !matches!(ext.as_str(), "pem" | "crt" | "cer") {
+    if !is_source && !matches!(ext.as_str(), "pem" | "crt" | "cer") {
         return;
     }
 
-    let observed = mtime(path);
+    let observed = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_else(now);
     for (lineno, line) in text.lines().enumerate() {
         for p in PATTERNS {
             if line.contains(p.needle) {
@@ -395,6 +508,7 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
                     provenance: "statically detected".to_string(),
                     confidence: "medium".to_string(),
                     last_observed: observed,
+                    collector: "source".to_string(),
                 });
             }
         }
@@ -491,6 +605,7 @@ fn scan_pem_certs(path: &Path, text: &str, findings: &mut Vec<Finding>) {
                 provenance: "directly observed".to_string(),
                 confidence: "high".to_string(),
                 last_observed: observed,
+                collector: "source".to_string(),
             });
         }
         rest = &after[end..];
@@ -509,6 +624,9 @@ fn finding_json(f: &Finding) -> J {
         "provenance" => J::s(&f.provenance),
         "confidence" => J::s(&f.confidence),
         "last_observed_unix" => J::Num(f.last_observed as f64),
+        "collector" => J::s(&f.collector),
+        "priority" => J::s(evaluation::priority(f)),
+        "target" => J::s(evaluation::target(f)),
     }
 }
 
@@ -516,7 +634,8 @@ fn write_json(
     out: &Path,
     findings: &[Finding],
     files: u64,
-    root: &Path,
+    scope: &str,
+    mode: &str,
     agent_records: &Option<String>,
 ) {
     let doc = jobj! {
@@ -524,7 +643,8 @@ fn write_json(
         "tool" => J::s("qSearch"),
         "tool_version" => J::s(VERSION),
         "vendor" => J::s("Lightrider Inc"),
-        "scan_root" => J::s(&root.display().to_string()),
+        "scan_root" => J::s(scope),
+        "mode" => J::s(mode),
         "generated_unix" => J::Num(now() as f64),
         "files_scanned" => J::Num(files as f64),
         "findings" => J::Arr(findings.iter().map(finding_json).collect()),
@@ -577,32 +697,61 @@ fn write_csv(out: &Path, findings: &[Finding]) {
 }
 
 fn write_cyclonedx(out: &Path, findings: &[Finding]) {
-    // One component per unique algorithm, evidence occurrences attached.
-    let mut by_alg: BTreeMap<String, Vec<&Finding>> = BTreeMap::new();
-    for f in findings {
-        by_alg.entry(f.algorithm.clone()).or_default().push(f);
-    }
-    let comps: Vec<J> = by_alg
+    // One component per evaluated asset (spec 4.8). Lightrider fields ride
+    // in the CycloneDX `properties` list; coverage limitations are BOM
+    // metadata, not components.
+    let eval = evaluation::evaluate(findings);
+    let prop = |name: &str, value: &str| jobj! { "name" => J::s(name), "value" => J::s(value) };
+    let comps: Vec<J> = eval
+        .assets
         .iter()
-        .map(|(alg, fs)| {
-            let occurrences: Vec<J> = fs
+        .enumerate()
+        .map(|(i, a)| {
+            let occurrences: Vec<J> = a
+                .locations
                 .iter()
-                .take(64)
-                .map(|f| jobj! { "location" => J::s(&f.evidence) })
+                .map(|l| jobj! { "location" => J::s(l) })
                 .collect();
-            jobj! {
-                "type" => J::s("cryptographic-asset"),
-                "name" => J::s(alg),
-                "cryptoProperties" => jobj! {
-                    "assetType" => J::s("algorithm"),
-                    "veloce:classification" => J::s(&fs[0].classification),
-                    "veloce:risk" => J::s(&fs[0].risk),
-                },
-                "evidence" => jobj! {
-                    "occurrences" => J::Arr(occurrences),
-                },
+            let mut props = vec![
+                prop("veloce:classification", &a.classification),
+                prop("veloce:risk", &a.risk),
+                prop("veloce:priority", &a.priority),
+                prop("veloce:occurrences", &a.occurrences.to_string()),
+                prop("veloce:services", &a.services.join("; ")),
+            ];
+            if !a.target.is_empty() {
+                props.push(prop("veloce:target", &a.target));
             }
+            let mut members = vec![
+                (
+                    "type".to_string(),
+                    J::s(match a.asset_type.as_str() {
+                        "library" => "library",
+                        "configuration" => "file",
+                        _ => "cryptographic-asset",
+                    }),
+                ),
+                ("bom-ref".to_string(), J::s(&format!("veloce-asset-{}", i + 1))),
+                ("name".to_string(), J::s(&a.name)),
+            ];
+            if a.asset_type != "library" && a.asset_type != "configuration" {
+                members.push((
+                    "cryptoProperties".to_string(),
+                    jobj! { "assetType" => J::s(&a.asset_type) },
+                ));
+            }
+            members.push(("properties".to_string(), J::Arr(props)));
+            members.push((
+                "evidence".to_string(),
+                jobj! { "occurrences" => J::Arr(occurrences) },
+            ));
+            J::Obj(members)
         })
+        .collect();
+    let blind: Vec<J> = eval
+        .blind_spots
+        .iter()
+        .map(|b| prop("veloce:blind-spot", &format!("{}: {}", b.0, b.1)))
         .collect();
     let bom = jobj! {
         "bomFormat" => J::s("CycloneDX"),
@@ -614,13 +763,14 @@ fn write_cyclonedx(out: &Path, findings: &[Finding]) {
                 "name" => J::s("qSearch"),
                 "version" => J::s(VERSION),
             }]),
+            "properties" => J::Arr(blind),
         },
         "components" => J::Arr(comps),
     };
     fs::write(out.join("cbom.cdx.json"), bom.pretty()).expect("write cbom.cdx.json");
 }
 
-fn write_m2302(out: &Path, findings: &[Finding], root: &Path) {
+fn write_m2302(out: &Path, findings: &[Finding], scope: &str) {
     // OMB M-23-02 inventory fields: system, algorithm, usage, and whether
     // the asset is quantum-vulnerable.
     let rows: Vec<J> = findings
@@ -628,7 +778,7 @@ fn write_m2302(out: &Path, findings: &[Finding], root: &Path) {
         .filter(|f| f.classification == "quantum-vulnerable")
         .map(|f| {
             jobj! {
-                "information_system" => J::s(&root.display().to_string()),
+                "information_system" => J::s(scope),
                 "asset" => J::s(&f.asset),
                 "cryptographic_algorithm" => J::s(&f.algorithm),
                 "usage" => J::s(&f.service),
@@ -645,7 +795,13 @@ fn write_m2302(out: &Path, findings: &[Finding], root: &Path) {
     fs::write(out.join("m2302-inventory.json"), doc.pretty()).expect("write m2302-inventory.json");
 }
 
-fn write_summary(out: &Path, findings: &[Finding], files: u64, root: &Path) {
+fn write_summary(
+    out: &Path,
+    findings: &[Finding],
+    files: u64,
+    scope: &str,
+    eval: &evaluation::Evaluation,
+) {
     let qv = findings
         .iter()
         .filter(|f| f.classification == "quantum-vulnerable")
@@ -665,12 +821,27 @@ fn write_summary(out: &Path, findings: &[Finding], files: u64, root: &Path) {
     let mut summary = String::new();
     summary.push_str("Veloce qSearch executive summary\n");
     summary.push_str("Lightrider Inc | Veloce PQC SDK\n\n");
-    summary.push_str(&format!("Scan root: {}\n", root.display()));
+    summary.push_str(&format!("Scan root: {}\n", scope));
     summary.push_str(&format!("Files scanned: {}\n", files));
     summary.push_str(&format!("Total findings: {}\n", findings.len()));
     summary.push_str(&format!("Quantum-vulnerable findings: {}\n", qv));
     summary.push_str(&format!("High-risk findings: {}\n", high));
-    summary.push_str(&format!("PQC-ready findings: {}\n\n", ready));
+    summary.push_str(&format!("PQC-ready findings: {}\n", ready));
+    summary.push_str(&format!(
+        "PQC readiness: {}\n",
+        match eval.readiness_percent {
+            Some(p) => format!("{}% of classified findings are PQC-ready", p),
+            None => "not applicable (no classified findings)".to_string(),
+        }
+    ));
+    summary.push_str(&format!(
+        "Migration priority: P1 {} | P2 {} | P3 {} (rule set {})\n",
+        eval.p1,
+        eval.p2,
+        eval.p3,
+        evaluation::RULE_VERSION
+    ));
+    summary.push_str(&format!("Blind spots reported: {}\n\n", eval.blind_spots.len()));
     summary.push_str("Quantum-vulnerable algorithms by count:\n");
     let mut entries: Vec<(usize, &str)> = top.into_iter().map(|(k, v)| (v, k)).collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0));
@@ -679,7 +850,7 @@ fn write_summary(out: &Path, findings: &[Finding], files: u64, root: &Path) {
     }
     summary.push_str(
         "\nOutputs: findings.json (canonical), findings.csv, cbom.cdx.json \
-         (CycloneDX 1.6), m2302-inventory.json, \
+         (CycloneDX 1.6), m2302-inventory.json, evaluation.json, \
          workbook-discovery-findings.csv and workbook-scanning-log.csv \
          (Light_Rider_CBOM_Template_Updated.xlsx sheets), \
          executive-summary.txt; runtime detail in qsearch-run.log\n",
