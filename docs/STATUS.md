@@ -1,6 +1,6 @@
 # Veloce V1 status: pre-release
 
-Spec: plan/veloce-engineering-guide.pdf (v0.8, 2026-11-30).
+Spec: plan/veloce-engineering-guide.pdf (v0.9, 2026-11-30).
 Date: 2026-11-27. Version: 1.3.0 plus the unreleased changes below. Platform
 validated by this run: Linux x86-64. Gate battery: `bash scripts/run_gates.sh`,
 92 tests, all passing.
@@ -71,6 +71,28 @@ was changed; these changes are not in a published release.
    (`--app`), with the default browser as fallback (`--browser-tab` forces
    it). All pages share one centered column. The window path is covered by
    unit tests only; it has not been run on Windows or macOS.
+
+9. **Platform API keys (2026-11-30, spec 4.9).** The qSearch page accepts
+   a Lightrider platform key (`lr_live_...`) as well as an EMS key. A
+   platform key is checked with `GET /api/v1/sources` on the platform (no
+   draw, no charge) and is not given to the agent, because the EMS does not
+   know platform keys. Checked against the live platform with an invalid key
+   and against a mock with a valid one; not checked with a real valid
+   platform key.
+10. **Source relevance rules (2026-11-30, spec 4.8).** The source collector
+    reads a file in full only when its type can hold source, configuration,
+    or PEM text; it skips dependency, cache, and build folders and does not
+    follow symbolic links. Reference tree of 61,000 files: identical
+    findings, 21% of the bytes read.
+11. **Two-laptop test (2026-11-30).** `docs/two-laptop-test.md` is the
+    step-by-step procedure (macOS runtime built on the Mac; Windows through
+    the Linux release in WSL2). The Linux release archive now includes the
+    desktop interface (`bin/veloce-desktop`), and the launchers accept
+    `VELOCE_EMS_API_KEY`. Run from two clean extractions on Linux; not run
+    on a Mac or in WSL2.
+12. **Dashboard operating environment (2026-11-30).** The row shows the
+    computer the agent runs on; the module's build environment is under
+    Details as `Module built on`.
 
 Open items from this change: a signed entitlement endpoint on the EMS to
 replace the one-byte check; whether the `qsearch` and `veloce scan` command

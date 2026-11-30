@@ -100,7 +100,7 @@
 \toprule
 Organization & Lightrider Inc \\
 Product & Veloce: cryptographic search SDK + FIPS entropy generator \\
-Version & 0.8 (desktop qSearch and key-exchange additions; reduced desktop pages; key exchange between two computers; single-list dashboard; application window and centered layout) \\
+Version & 0.9 (desktop qSearch and key-exchange additions; reduced desktop pages; key exchange between two computers; single-list dashboard; application window; platform API keys; source relevance rules; two-laptop test) \\
 Date & November 30, 2026 \\
 Prepared for & Martin Guo, Quantum Applied Scientist \\
 Status & Linux reference implementation complete (release 1.3.0); Windows FIPS track
@@ -156,7 +156,7 @@ with a component-to-repository map, and the appendices the exact build commands.
 the C++ agent, the pure-Python client, the Rust CLI, the native Rust qSearch
 (source, certificate, and host collectors; automatic mode; evaluation; CBOM outputs),
 the EMS client for the cloud-entropy mix-in (live against the Lightrider EMS), the
-Linux, Windows, and macOS build paths, and a 92-test gate battery. The Veloce Desktop
+Linux, Windows, and macOS build paths, and a 106-test gate battery. The Veloce Desktop
 application (local web UI) contains the security dashboard, the qSearch page (API key,
 automatic discovery, CBOM and evaluation view; Sections~\ref{sec:qsearch-auto}
 and~\ref{sec:apikey}), the cloud-entropy switch (Section~\ref{sec:entropy-ui}), and the
@@ -638,6 +638,33 @@ never walks a whole disk.
 \subsection{Evaluation, automatic discovery, and the CBOM view (addition specified
 2026-11-27)}\label{sec:qsearch-auto}
 
+\textbf{Source collector relevance rules (2026-11-30).} The source collector decides
+from the name of a file whether to read it (\code{qsearch/src/main.rs}); the rules are
+fixed and need no configuration.
+\begin{itemize}
+  \item \emph{Read in full} (up to 4~MiB): files with a source or configuration
+        extension (\code{SOURCE\_EXTS}) and PEM containers (\code{pem}, \code{crt},
+        \code{cer}, \code{key}, \code{csr}, \code{pub}, \code{p7b}, \code{p7c},
+        \code{ca-bundle}).
+  \item \emph{Not opened}: media, archives, executables and libraries, office
+        documents, fonts, databases, logs, and generated web assets
+        (\code{SKIP\_EXTS}).
+  \item \emph{Unknown type}: the first 8192 bytes are read. The file is read in full
+        only when that head is text containing a PEM header; a PEM block that starts
+        later in a file of unknown type is not found.
+  \item \emph{Directories not entered}: version-control metadata, dependency stores,
+        caches, and build output (\code{SKIP\_DIRS}: for example \code{.git},
+        \code{node\_modules}, \code{site-packages}, \code{target}, \code{build},
+        \code{dist}, \code{.cache}, \code{AppData}, \code{Library}), compared without
+        regard to case.
+  \item \emph{Symbolic links} are not followed.
+\end{itemize}
+The run log reports \code{files\_seen}, \code{files\_scanned}, and
+\code{skipped\_not\_relevant}. On a 61{,}000-file reference tree the findings were
+identical to the previous behavior (every file up to 4~MiB read in full) with 21\% of the
+bytes read. Dependencies are therefore out of scope of the source collector; installed
+cryptographic libraries are covered by the host collector.
+
 \textbf{Evaluation (rule set 1).} Every run evaluates its own findings; the rules are
 deterministic and offline (\code{qsearch/src/evaluation.rs}).
 
@@ -738,13 +765,33 @@ replaced.
 \subsection{Lightrider API key (addition specified 2026-11-27)}\label{sec:apikey}
 
 \textbf{Requirement.} qSearch in Veloce Desktop is locked until the client provides a
-Lightrider API key that the Lightrider EMS accepts. One key serves the product: the
-same key authenticates the agent's cloud-entropy requests (\code{ems.api\_key},
-Section~\ref{sec:cloud-entropy}).
+Lightrider API key that Lightrider accepts. Two kinds of key exist and either enables
+qSearch (revised 2026-11-30):
+\begin{itemize}
+  \item an \emph{EMS key}, issued by the EMS control plane (\code{ems-admin}, Account
+        page of \code{ems.lightriderinc.com}); the same key authenticates the agent's
+        cloud-entropy requests (\code{ems.api\_key}, Section~\ref{sec:cloud-entropy});
+  \item a \emph{platform key}, the account key of the Lightrider platform
+        (\code{lr\_live\_...}, issued at \code{entropy.lightriderinc.com/developers}).
+        The EMS does not know platform keys: a platform key is not passed to the agent,
+        and the cloud-entropy mix-in then requires an EMS key in the agent configuration.
+\end{itemize}
+The two key stores are separate services. A single key for both requires the EMS to
+resolve platform keys, which is not implemented.
 
-\textbf{Key.} Issued by the EMS control plane (\code{ems-admin}); format \code{lr\_}
-followed by base64url characters. A value that does not match
-\code{lr\_[A-Za-z0-9\_-]\{8,253\}} is refused without a network request.
+\textbf{Key.} Format \code{lr\_} followed by base64url characters. A value that does
+not match \code{lr\_[A-Za-z0-9\_-]\{8,253\}} is refused without a network request.
+
+\textbf{Routing.} A key with the prefix \code{lr\_live\_} or \code{lr\_test\_} is
+checked with the platform only. Any other key is checked with the EMS; when the EMS
+answers that it does not know the key, the platform is asked, and the key is accepted
+when the platform accepts it. The stored record names the service that accepted the
+key, and the periodic re-check asks that service. Platform check: one
+\code{GET /api/v1/sources} with the Bearer key over TLS with the system trust store
+(\code{VELOCE\_PLATFORM\_ENDPOINT} and \code{VELOCE\_PLATFORM\_CA\_FILE} override);
+it draws no entropy and spends no credits. Answers: 200 valid; 402, 403, or 429 valid
+(the key is known and a credit, plan, or rate limit applies); 401 invalid; anything else
+unreachable.
 
 \textbf{Check (implemented contract).} The EMS resolves a Bearer key on its draw
 endpoints and answers HTTP~401 for a key the control plane refuses. Veloce Desktop
@@ -1921,6 +1968,17 @@ ML-DSA signature bundles, and ML-KEM ciphertext move through SSH/SCP; private ha
 shared secrets never leave their owning host. The test compares shared-secret SHA-256
 fingerprints and records commit, OS/CPU, validation, and gate evidence. It does not claim
 to implement authenticated payload encryption or hybrid TLS.
+
+\textbf{Two-laptop procedure (2026-11-30).} \code{docs/two-laptop-test.md} is the
+step-by-step test with a running agent on two laptops and one key exchange between them
+through Veloce Desktop (Section~\ref{sec:kex-ui}): a macOS laptop with the runtime built
+on it (\code{scripts/build\_macos.sh}) and a Windows laptop running the Linux x86-64
+release inside WSL2. It covers the dashboard checks, the optional cloud-entropy switch
+(\code{VELOCE\_EMS\_API\_KEY} at agent start), the exchange, five negative checks, and a
+result record. The Linux release archive carries the desktop interface
+(\code{bin/veloce-desktop}) for this purpose. The Linux part was run from two clean
+extractions of the archive; the macOS and WSL2 parts have not been run on those
+systems.
 
 \section{CBOM Field Mapping (SDK $\rightarrow$ workbook)}\label{app:cbom}
 

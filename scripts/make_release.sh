@@ -44,6 +44,13 @@ cp installer/linux/veloce-agent.service installer/README.md "$STAGE/installer/"
 cp installer/linux/veloce-fire-up "$STAGE/bin/veloce-fire-up"
 chmod +x "$STAGE/bin/veloce-fire-up"
 
+# Desktop interface (pure Python and static files; no cryptography).
+mkdir -p "$STAGE/desktop"
+cp desktop/veloce_desktop.py desktop/__init__.py "$STAGE/desktop/"
+cp -R desktop/static "$STAGE/desktop/static"
+cp installer/linux/veloce-desktop "$STAGE/bin/veloce-desktop"
+cp docs/two-laptop-test.md "$STAGE/docs/"
+
 # Python wheel (pure Python, platform independent). Use the release host's
 # validated build backend instead of downloading a newer backend at release
 # time; this keeps the build offline and avoids build-backend drift.
@@ -72,6 +79,10 @@ Quick start:
   1. bin/veloce-fire-up             (writes ~/.veloce/agent.json, starts
                                      the local agent, runs self-tests)
   2. bin/veloce status
+  3. bin/veloce-desktop             (dashboard, qSearch, key exchange; opens
+                                     a window or prints the local address)
+
+Two-computer key exchange test: docs/two-laptop-test.md
 
 See docs/quickstart.md. License: LICENSE (Lightrider commercial),
 THIRD_PARTY_NOTICES.md (wolfSSL attribution).
@@ -118,7 +129,8 @@ fi
 # unprivileged account.
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -exec chmod 0644 {} +
-chmod 0755 "$STAGE/bin/veloce-agent" "$STAGE/bin/veloce-fire-up"
+chmod 0755 "$STAGE/bin/veloce-agent" "$STAGE/bin/veloce-fire-up" \
+    "$STAGE/bin/veloce-desktop"
 for executable in "$STAGE/bin/veloce" "$STAGE/bin/qsearch" \
         "$STAGE/examples/python-demo.py" \
         "$STAGE/examples/two-server/two_party_demo.py"; do

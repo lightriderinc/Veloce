@@ -318,6 +318,83 @@ def verify_api_key(api_key: str, endpoint: Optional[str] = None,
     return "unreachable", f"Lightrider EMS answered HTTP {status}"
 
 
+# Lightrider platform account keys (lr_live_...) are issued at
+# entropy.lightriderinc.com/developers and are a different key store from the
+# EMS keys issued at ems.lightriderinc.com/account. Either enables qSearch.
+PLATFORM_ENDPOINT = "https://entropy.lightriderinc.com"
+PLATFORM_KEY_PREFIXES = ("lr_live_", "lr_test_")
+
+
+def _platform_endpoint() -> str:
+    return os.environ.get("VELOCE_PLATFORM_ENDPOINT", PLATFORM_ENDPOINT).rstrip("/")
+
+
+def verify_platform_key(api_key: str, endpoint: Optional[str] = None,
+                        timeout: float = 10.0) -> Tuple[str, str]:
+    """Ask the Lightrider platform whether an account API key is accepted.
+
+    Returns (verdict, detail) like verify_api_key. The check is one
+    authenticated GET of the source list: it draws no entropy and spends no
+    credits; the response body is discarded unread.
+    """
+    endpoint = (endpoint or _platform_endpoint()).rstrip("/")
+    if not endpoint.lower().startswith("https://"):
+        return "unreachable", "the Lightrider platform endpoint must use https"
+    ca_file = os.environ.get("VELOCE_PLATFORM_CA_FILE")
+    try:
+        context = ssl.create_default_context(cafile=ca_file or None)
+        # A packaged macOS Python has no trust store of its own.
+        system_roots = Path("/etc/ssl/cert.pem")
+        if not ca_file and platform.system() == "Darwin" and system_roots.is_file():
+            context.load_verify_locations(cafile=str(system_roots))
+    except (OSError, ssl.SSLError) as exc:
+        return "unreachable", f"cannot load the system trust store: {exc}"
+    request = urllib.request.Request(
+        f"{endpoint}/api/v1/sources", method="GET",
+        headers={"Authorization": f"Bearer {api_key}",
+                 "User-Agent": f"VeloceDesktop/{APP_VERSION}"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout,
+                                    context=context) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    except (urllib.error.URLError, OSError, ssl.SSLError, ValueError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return "unreachable", f"the Lightrider platform is unreachable: {reason}"
+    if status == 200:
+        return "valid", "accepted by the Lightrider platform"
+    if status == 401:
+        return "invalid", "the Lightrider platform does not recognize this API key"
+    if status in (402, 403, 429):
+        # The key is known; a credit, plan or rate limit applies to draws.
+        return "valid", f"accepted by the Lightrider platform (HTTP {status})"
+    return "unreachable", f"the Lightrider platform answered HTTP {status}"
+
+
+def verify_lightrider_key(api_key: str,
+                          service: Optional[str] = None) -> Tuple[str, str, str]:
+    """Check a key with the service that issued it.
+
+    Returns (verdict, detail, service) with service "ems" or "platform". A
+    key with a platform prefix goes to the platform only. Any other key goes
+    to the EMS; when the EMS does not know it, the platform is asked, so an
+    account key in an unexpected format is still accepted. `service` repeats
+    a check with the service that accepted the key before.
+    """
+    if service == "platform" or (service is None and
+                                 api_key.startswith(PLATFORM_KEY_PREFIXES)):
+        verdict, detail = verify_platform_key(api_key)
+        return verdict, detail, "platform"
+    verdict, detail = verify_api_key(api_key)
+    if verdict != "invalid" or service == "ems":
+        return verdict, detail, "ems"
+    platform_verdict, platform_detail = verify_platform_key(api_key)
+    if platform_verdict == "valid":
+        return platform_verdict, platform_detail, "platform"
+    return verdict, detail, "ems"
+
+
 def key_hint(api_key: str) -> str:
     return f"{api_key[:5]}…{api_key[-4:]}" if len(api_key) >= 12 else "lr_…"
 
@@ -524,17 +601,21 @@ class DesktopService:
         if not API_KEY_PATTERN.fullmatch(api_key):
             raise ValueError("A Lightrider API key starts with lr_ and has "
                              "no spaces.")
-        verdict, detail = verify_api_key(api_key)
+        verdict, detail, service = verify_lightrider_key(api_key)
         if verdict == "unreachable":
-            raise RuntimeError(f"{detail}. The key was not stored.")
+            raise RuntimeError(f"{detail[:1].upper()}{detail[1:]}. "
+                               "The key was not stored.")
         if verdict == "invalid":
-            raise ValueError("The Lightrider EMS does not recognize this API "
-                             "key. The key was not stored.")
+            raise ValueError("Lightrider does not recognize this API key "
+                             "(checked with the platform and the EMS). "
+                             "The key was not stored.")
         now = int(time.time())
         _write_private_json(self._license_path(), {
             "api_key": api_key, "state": "active", "detail": detail,
-            "endpoint": _ems_endpoint(), "validated_unix": now,
-            "checked_unix": now})
+            "service": service,
+            "endpoint": (_platform_endpoint() if service == "platform"
+                         else _ems_endpoint()),
+            "validated_unix": now, "checked_unix": now})
         status = self.license_status()
         self.maybe_auto_discover("activation")
         return status
@@ -560,7 +641,8 @@ class DesktopService:
                and now - checked >= LICENSE_RETRY_SECONDS)
         if not (force or due):
             return self.license_status()
-        verdict, detail = verify_api_key(api_key)
+        verdict, detail, _ = verify_lightrider_key(
+            api_key, str(record.get("service") or "ems"))
         record["checked_unix"] = now
         if verdict == "valid":
             record.update({"state": "active", "validated_unix": now,
@@ -592,6 +674,10 @@ class DesktopService:
         if not self.license_status()["qsearch_enabled"]:
             return ""
         record = _read_json(self._license_path()) or {}
+        # The agent's cloud entropy requests go to the EMS, which does not
+        # know platform account keys.
+        if record.get("service") == "platform":
+            return ""
         return str(record.get("api_key", ""))
 
     # --------------------------------------------- automatic discovery
@@ -1351,8 +1437,14 @@ def main() -> int:
     if not args.no_browser:
         threading.Timer(
             0.25, lambda: open_interface(url, not args.browser_tab)).start()
-    else:
-        print(url, flush=True)
+    # A terminal session (a release bundle, WSL, SSH) also gets the address,
+    # so the page can be opened by hand when no window appears. A packaged
+    # windowed application has no standard output.
+    if sys.stdout is not None:
+        try:
+            print(url, flush=True)
+        except OSError:
+            pass
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:

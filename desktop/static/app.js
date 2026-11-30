@@ -68,6 +68,7 @@ function addRecordRow(list, label, value) {
 // Dashboard (spec 6.3): one status line, then one row per thing the reader
 // must know. Hashes and file names are under Details.
 let lastSelfTest = "";
+let thisComputer = "";
 
 function addStatusRow(list, title, sub, value, state) {
   const row = document.createElement("li");
@@ -134,7 +135,8 @@ function renderFips(snapshot) {
   addStatusRow(list, "Entropy", "", word(entropyOk, "Healthy"), state(entropyOk));
   addStatusRow(list, "Post-quantum algorithms", "ML-KEM-768 · ML-DSA-65", word(pqcOk, "Ready"), state(pqcOk));
   if (live) {
-    addStatusRow(list, "Operating environment", record.operating_environment || "",
+    // The computer the agent runs on, not the one the module was built on.
+    addStatusRow(list, "Operating environment", thisComputer || record.operating_environment || "",
       `Compare with certificate ${certificate || "#4718"}`, "");
   }
 
@@ -142,6 +144,7 @@ function renderFips(snapshot) {
   recordList.replaceChildren();
   addRecordRow(recordList, "Library", record.library || mod.library);
   addRecordRow(recordList, "SHA-256", record.sha256 || mod.sha256);
+  addRecordRow(recordList, "Module built on", record.operating_environment);
   addRecordRow(recordList, "PQC boundary", (snapshot.pqc_record || {}).pqc_inside_fips_boundary === true ? "Inside the FIPS boundary" : `Outside the FIPS boundary of certificate ${certificate || "#4718"}`);
   if (lastSelfTest) addRecordRow(recordList, "Self-tests", lastSelfTest);
   if (agentError) addRecordRow(recordList, "Agent", agentError);
@@ -589,6 +592,7 @@ async function initialize() {
   try {
     const info = await api("/api/platform");
     setText("platform-label", `${info.platform} ${info.machine}\nVeloce Desktop ${info.app_version}`);
+    thisComputer = [info.platform, info.platform_release, info.machine].filter(Boolean).join(" ");
   } catch (error) {
     showToast(error.message);
   }

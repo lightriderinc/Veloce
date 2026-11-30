@@ -157,3 +157,53 @@ def test_automatic_mode_covers_host_and_folders_in_one_report(planted_tree, tmp_
     r = subprocess.run([QSEARCH_BIN, "auto", "--no-system", "--out",
                         str(tmp_path / "none")], capture_output=True, text=True)
     assert r.returncode == 2 and not (tmp_path / "none").exists()
+
+
+# ------------------------------------------ relevance rules (spec 4.8)
+
+def test_only_relevant_files_are_read(planted_tree, tmp_path_factory):
+    """The source collector reads a file in full only when its type can hold
+    source, configuration or PEM text; it skips dependency and build
+    folders and does not follow symbolic links."""
+    if not os.path.exists(QSEARCH_BIN):
+        pytest.skip("qsearch not built (cargo build --release)")
+    needle = "RSA_generate_key(2048, 65537, 0, 0);\n"
+    # Irrelevant types and folders carrying text that would match if read.
+    (planted_tree / "photo.png").write_text(needle)
+    (planted_tree / "notes.log").write_text(needle)
+    for folder in ("node_modules", "dist", "site-packages", ".cache"):
+        (planted_tree / folder / "pkg").mkdir(parents=True)
+        (planted_tree / folder / "pkg" / "dep.c").write_text(needle)
+    # A folder outside the scanned root, reachable only through a link.
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "linked.c").write_text(needle)
+    os.symlink(outside, planted_tree / "link-to-outside")
+    # Unknown types: PEM text is still found by its first bytes; other text is not read.
+    pem = (planted_tree / "server.pem").read_text()
+    (planted_tree / "fullchain").write_text(pem)
+    (planted_tree / "README").write_text("plain text\n" + needle)
+    # Relevant types keep working: a key file by extension, source in a subfolder.
+    (planted_tree / "src").mkdir()
+    (planted_tree / "src" / "tls.c").write_text(needle)
+
+    out = tmp_path_factory.mktemp("out-relevance")
+    run = subprocess.run([QSEARCH_BIN, "scan", str(planted_tree), "--out",
+                          str(out), "--quiet"], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    findings = json.load(open(out / "findings.json"))["findings"]
+    assets = {os.path.relpath(f["asset"], planted_tree) for f in findings}
+    for skipped in ("photo.png", "notes.log", "README",
+                    os.path.join("node_modules", "pkg", "dep.c"),
+                    os.path.join("dist", "pkg", "dep.c"),
+                    os.path.join("site-packages", "pkg", "dep.c"),
+                    os.path.join(".cache", "pkg", "dep.c"),
+                    os.path.join("link-to-outside", "linked.c")):
+        assert skipped not in assets, skipped
+    assert "legacy.c" in assets and os.path.join("src", "tls.c") in assets
+    if pem:
+        assert "fullchain" in assets, "PEM text in a file of unknown type"
+    log = dict(line.split(": ", 1) for line in
+               open(out / "qsearch-run.log").read().splitlines() if ": " in line)
+    # photo.png and notes.log by type, README by its first bytes.
+    assert int(log["skipped_not_relevant"]) == 3
+    assert int(log["files_seen"]) == int(log["files_scanned"]) + 3

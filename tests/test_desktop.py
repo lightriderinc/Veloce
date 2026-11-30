@@ -227,9 +227,18 @@ def desktop(monkeypatch, tmp_path):
     monkeypatch.setenv("VELOCE_REPORT_DIR", str(tmp_path / "reports"))
     monkeypatch.delenv("VELOCE_EMS_ENDPOINT", raising=False)
     monkeypatch.delenv("VELOCE_EMS_CA_FILE", raising=False)
+    # No test reaches the real Lightrider platform; tests that exercise the
+    # platform path replace this stand-in.
+    monkeypatch.setattr(
+        veloce_desktop, "verify_platform_key",
+        lambda *a, **k: ("invalid", "the Lightrider platform does not "
+                                    "recognize this API key"))
     service = veloce_desktop.DesktopService("token")
     service.state_dir = state
     return service
+
+
+PLATFORM_KEY = "lr_live_0123456789abcdefghijklmnop"
 
 
 def _accept_only(valid_key):
@@ -260,6 +269,17 @@ def mock_ems(tmp_path):
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def do_GET(self):
+            # Platform contract: the source list answers 200 for a known
+            # account key and 401 otherwise.
+            seen.append((self.path, None))
+            ok = self.headers.get("Authorization") == f"Bearer {PLATFORM_KEY}"
+            payload = b'{"sources":[]}' if ok else b'{"error":"invalid_api_key"}'
+            self.send_response(200 if ok else 401)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
 
         def do_POST(self):
             body = json.loads(self.rfile.read(
@@ -640,4 +660,68 @@ def test_interface_falls_back_to_the_default_browser(monkeypatch):
     monkeypatch.setattr(veloce_desktop, "app_window_command",
                         lambda url: pytest.fail("window must not be tried"))
     assert veloce_desktop.open_interface("u", use_window=False) == "browser"
+
+
+# ------------------------------------------------ Lightrider platform keys
+
+def test_platform_key_check_is_a_source_list_request(mock_ems, monkeypatch):
+    monkeypatch.setenv("VELOCE_PLATFORM_CA_FILE", mock_ems["ca_file"])
+    endpoint = mock_ems["endpoint"]
+    assert veloce_desktop.verify_platform_key(PLATFORM_KEY, endpoint)[0] == "valid"
+    assert veloce_desktop.verify_platform_key("lr_live_wrong", endpoint)[0] == "invalid"
+    # One GET each: no entropy is drawn and nothing is charged.
+    assert mock_ems["seen"] == [("/api/v1/sources", None)] * 2
+    plain = endpoint.replace("https://", "http://")
+    assert veloce_desktop.verify_platform_key(PLATFORM_KEY, plain)[0] == "unreachable"
+    assert veloce_desktop.verify_platform_key(
+        PLATFORM_KEY, "https://127.0.0.1:9")[0] == "unreachable"
+
+
+def test_a_platform_key_enables_qsearch_and_is_not_given_to_the_agent(desktop, monkeypatch):
+    asked = []
+    monkeypatch.setattr(veloce_desktop, "verify_api_key",
+                        lambda key, *a, **k: asked.append(("ems", key)) or ("invalid", "no"))
+    monkeypatch.setattr(veloce_desktop, "verify_platform_key",
+                        lambda key, *a, **k: asked.append(("platform", key))
+                        or ("valid", "accepted by the Lightrider platform"))
+    monkeypatch.setattr(desktop, "maybe_auto_discover", lambda *_: None)
+    status = desktop.activate_license(PLATFORM_KEY)
+    assert status["state"] == "active" and status["qsearch_enabled"] is True
+    # A key with the platform prefix is never sent to the EMS.
+    assert asked == [("platform", PLATFORM_KEY)]
+    record = json.loads(desktop._license_path().read_text(encoding="utf-8"))
+    assert record["service"] == "platform"
+    assert record["endpoint"] == veloce_desktop.PLATFORM_ENDPOINT
+    # The EMS does not know platform keys: the agent's cloud entropy client
+    # must not be configured with one.
+    assert desktop._active_api_key() == ""
+    # The periodic re-check asks the same service again.
+    desktop.refresh_license(force=True)
+    assert asked == [("platform", PLATFORM_KEY)] * 2
+
+
+def test_key_routing_between_the_ems_and_the_platform(monkeypatch):
+    answers = {}
+    monkeypatch.setattr(veloce_desktop, "verify_api_key",
+                        lambda key, *a, **k: answers["ems"])
+    monkeypatch.setattr(veloce_desktop, "verify_platform_key",
+                        lambda key, *a, **k: answers["platform"])
+    check = veloce_desktop.verify_lightrider_key
+    answers.update(ems=("valid", "e"), platform=("valid", "p"))
+    assert check(VALID_KEY) == ("valid", "e", "ems")
+    assert check(PLATFORM_KEY) == ("valid", "p", "platform")
+    # An account key without the usual prefix: the EMS refuses, the platform accepts.
+    answers.update(ems=("invalid", "e"), platform=("valid", "p"))
+    assert check("lr_other_format_key_000000") == ("valid", "p", "platform")
+    # Neither knows the key, or the platform cannot be asked: the EMS verdict stands.
+    for platform_answer in (("invalid", "p"), ("unreachable", "p")):
+        answers.update(ems=("invalid", "e"), platform=platform_answer)
+        assert check("lr_other_format_key_000000") == ("invalid", "e", "ems")
+    # An unreachable EMS is not papered over by asking the platform.
+    answers.update(ems=("unreachable", "e"), platform=("valid", "p"))
+    assert check(VALID_KEY) == ("unreachable", "e", "ems")
+    # A re-check stays with the service that accepted the key.
+    answers.update(ems=("invalid", "e"), platform=("valid", "p"))
+    assert check(VALID_KEY, "ems") == ("invalid", "e", "ems")
+    assert check(VALID_KEY, "platform") == ("valid", "p", "platform")
 

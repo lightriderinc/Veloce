@@ -18,6 +18,39 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const VERSION: &str = "1.3.0";
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+// Bytes read from a file of unknown type to decide whether it is PEM text.
+const SNIFF_BYTES: usize = 8192;
+
+// Relevance rules of the source collector (spec 4.8). A file is read in
+// full only when its name says it can hold source code, configuration, or
+// PEM material. Everything else is skipped without being opened, except a
+// file of unknown type, whose first SNIFF_BYTES decide.
+
+// Text containers of certificates and keys.
+const PEM_EXTS: &[&str] = &["pem", "crt", "cer", "key", "csr", "pub", "p7b", "p7c", "ca-bundle"];
+
+// Never source or PEM text: media, archives, executables, documents, data.
+const SKIP_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "bmp", "ico", "icns", "tif", "tiff", "webp", "heic", "psd",
+    "svg", "mp3", "wav", "flac", "ogg", "m4a", "aac", "mp4", "mov", "avi", "mkv", "webm",
+    "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "jar", "war", "whl", "deb",
+    "rpm", "msi", "dmg", "iso", "cab", "apk", "exe", "dll", "so", "dylib", "a", "o", "obj",
+    "lib", "bin", "class", "pyc", "pyo", "wasm", "node", "pdb", "pdf", "doc", "docx", "xls",
+    "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub", "ttf", "otf", "woff", "woff2", "eot",
+    "db", "sqlite", "sqlite3", "mdb", "parquet", "npy", "npz", "pkl", "h5", "pt", "onnx",
+    "lock", "map", "log", "csv", "tsv", "html", "htm", "css", "ipynb", "po", "mo",
+];
+
+// Directories that hold dependencies, caches, or build output, never the
+// scanned party's own source. Compared case-insensitively.
+const SKIP_DIRS: &[&str] = &[
+    ".git", ".hg", ".svn", "node_modules", "target", "__pycache__", ".venv", "venv", ".tox",
+    "build", "dist", ".cache", ".npm", ".yarn", ".pnpm-store", ".cargo", ".rustup", ".gradle",
+    ".m2", ".nuget", ".conda", "site-packages", "dist-packages", ".next", ".nuxt",
+    ".terraform", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".idea", ".vscode",
+    "pods", "deriveddata", ".trash", "$recycle.bin", "appdata", "library",
+    "system volume information",
+];
 
 #[derive(Default)]
 struct Stats {
@@ -25,6 +58,8 @@ struct Stats {
     files_scanned: u64,
     skipped_large: u64,
     skipped_binary: u64,
+    // Not opened, or closed after the first SNIFF_BYTES: not a relevant type.
+    skipped_irrelevant: u64,
 }
 
 #[derive(Clone)]
@@ -316,6 +351,10 @@ fn write_run_log(
         "skipped_binary_or_unreadable: {}\n",
         stats.skipped_binary
     ));
+    log.push_str(&format!(
+        "skipped_not_relevant: {}\n",
+        stats.skipped_irrelevant
+    ));
     log.push_str(&format!("findings_total: {}\n", findings.len()));
     for class in ["quantum-vulnerable", "pqc-ready", "context"] {
         log.push_str(&format!(
@@ -340,30 +379,30 @@ fn write_run_log(
     fs::write(out.join("qsearch-run.log"), log).expect("write qsearch-run.log");
 }
 
+// Depth-first walk of regular files. The entry type comes from the
+// directory listing (no extra system call per entry). Symbolic links are not
+// followed: a link can point outside the chosen folder or form a loop.
 fn walk(dir: &Path, f: &mut impl FnMut(&Path)) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
     };
     for entry in entries.flatten() {
+        let kind = match entry.file_type() {
+            Ok(k) => k,
+            Err(_) => continue,
+        };
+        if kind.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() {
-            if matches!(
-                name.as_str(),
-                ".git"
-                    | "node_modules"
-                    | "target"
-                    | "__pycache__"
-                    | ".venv"
-                    | "venv"
-                    | ".tox"
-                    | "build"
-            ) {
+        if kind.is_dir() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if SKIP_DIRS.contains(&name.as_str()) {
                 continue;
             }
             walk(&path, f);
-        } else if path.is_file() {
+        } else if kind.is_file() {
             f(&path);
         }
     }
@@ -385,8 +424,31 @@ fn mtime(path: &Path) -> u64 {
         .unwrap_or_else(now)
 }
 
+// True when the head of a file of unknown type is text that opens a PEM
+// block. Reads at most SNIFF_BYTES.
+fn head_is_pem(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; SNIFF_BYTES];
+    let n = match fs::File::open(path).and_then(|mut f| f.read(&mut head)) {
+        Ok(n) => n,
+        Err(_) => return false,
+    };
+    let head = &head[..n];
+    !head.contains(&0) && head.windows(11).any(|w| w == b"-----BEGIN ")
+}
+
 fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
     stats.files_seen += 1;
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let is_source = SOURCE_EXTS.contains(&ext.as_str());
+    let is_pem = PEM_EXTS.contains(&ext.as_str());
+    if !is_source && !is_pem && SKIP_EXTS.contains(&ext.as_str()) {
+        stats.skipped_irrelevant += 1;
+        return;
+    }
     let meta = match fs::metadata(path) {
         Ok(m) => m,
         Err(_) => {
@@ -398,10 +460,11 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
         stats.skipped_large += 1;
         return;
     }
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+    // Unknown type: read the head only, and continue only for PEM text.
+    if !is_source && !is_pem && !head_is_pem(path) {
+        stats.skipped_irrelevant += 1;
+        return;
+    }
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
         Err(_) => {
@@ -417,11 +480,16 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
         scan_pem_certs(path, &text, findings);
     }
 
-    if !SOURCE_EXTS.contains(&ext.as_str()) && !matches!(ext.as_str(), "pem" | "crt" | "cer") {
+    if !is_source && !matches!(ext.as_str(), "pem" | "crt" | "cer") {
         return;
     }
 
-    let observed = mtime(path);
+    let observed = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_else(now);
     for (lineno, line) in text.lines().enumerate() {
         for p in PATTERNS {
             if line.contains(p.needle) {
