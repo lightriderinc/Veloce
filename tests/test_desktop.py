@@ -419,6 +419,98 @@ def test_packaged_agent_receives_the_active_api_key(desktop):
     assert desktop._active_api_key() == ""
 
 
+# ------------------------------------- agent start at application launch
+
+@pytest.fixture()
+def packaged_runtime(desktop, monkeypatch, tmp_path):
+    """A full-runtime package whose agent answers only after it was started."""
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    records = {}
+    for name, library in (("wolfcrypt-fips.build-record.json", "fips.bin"),
+                          ("veloce-pqc.build-record.json", "pqc.bin")):
+        (lib / library).write_bytes(b"\0")
+        records[name] = {"library": library, "_record_path": str(lib / name)}
+    monkeypatch.setattr(veloce_desktop, "load_record", records.get)
+    monkeypatch.setattr(veloce_desktop, "find_tool",
+                        lambda name, _env: tmp_path / "bin" / name)
+    monkeypatch.setattr(desktop, "_release_manifest",
+                        lambda: {"mode": "full-runtime"})
+    monkeypatch.setattr(veloce_desktop.time, "sleep", lambda _s: None)
+    runtime = {"running": False, "started": []}
+
+    def fake_popen(command, **_options):
+        runtime["started"].append(command)
+        runtime["running"] = True
+        return type("Process", (), {"pid": 4242})()
+
+    def fake_command(command, timeout=20):
+        if not runtime["running"]:
+            raise RuntimeError("veloce: cannot connect to the agent")
+        return {"approved_mode": True, "state": "ok"}
+
+    monkeypatch.setattr(veloce_desktop.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(veloce_desktop, "run_json_command", fake_command)
+    return runtime
+
+
+def test_the_agent_starts_with_the_application(desktop, packaged_runtime, tmp_path):
+    assert desktop.start_agent_at_launch() is True
+    state = tmp_path / "state"
+    assert packaged_runtime["started"] == [[
+        str(tmp_path / "bin" / "veloce-agent"), "--config",
+        str(state / "agent.json"), "--quiet"]]
+    config = json.loads((state / "agent.json").read_text())
+    assert config["ems"]["mode"] == "disabled"
+    assert (state / "agent.pid").read_text() == "4242\n"
+    # The dashboard reads the running agent; nothing is started twice.
+    assert desktop.fips_snapshot()["live"] is True
+    assert len(packaged_runtime["started"]) == 1
+
+
+def test_launch_reuses_an_agent_that_already_answers(desktop, packaged_runtime):
+    packaged_runtime["running"] = True
+    assert desktop.start_agent_at_launch() is True
+    assert packaged_runtime["started"] == []
+
+
+def test_launch_reports_an_agent_that_never_answers(desktop, packaged_runtime,
+                                                    monkeypatch):
+    monkeypatch.setattr(
+        veloce_desktop.subprocess, "Popen",
+        lambda command, **_o: type("Process", (), {"pid": 7})())
+    assert desktop.start_agent_at_launch(wait_s=0.05) is False
+    assert desktop.fips_snapshot()["live"] is False
+
+
+def test_launch_starts_nothing_in_a_discovery_only_package(desktop, monkeypatch):
+    monkeypatch.setattr(desktop, "_release_manifest",
+                        lambda: {"mode": "discovery-only"})
+    monkeypatch.setattr(veloce_desktop, "run_json_command",
+                        lambda *a, **k: pytest.fail("the CLI was started"))
+    monkeypatch.setattr(veloce_desktop.subprocess, "Popen",
+                        lambda *a, **k: pytest.fail("a program was started"))
+    assert desktop.start_agent_at_launch() is False
+
+
+def test_a_status_request_waits_for_the_launch_start(desktop, packaged_runtime):
+    """The dashboard opens while the agent is still starting: its request
+    waits for the launch start and then reads the live agent."""
+    import threading
+    desktop._bootstrap_attempted = True          # the launch start spawned it
+    desktop._bootstrap_lock.acquire()
+    answers = []
+    request = threading.Thread(
+        target=lambda: answers.append(desktop.fips_snapshot()["live"]))
+    request.start()
+    request.join(0.2)
+    assert request.is_alive() and answers == []
+    packaged_runtime["running"] = True
+    desktop._bootstrap_lock.release()
+    request.join(5)
+    assert answers == [True]
+
+
 # -------------------------------------- automatic discovery (spec 4.8)
 
 QSEARCH_BIN = ROOT / "build" / "bin" / "qsearch"

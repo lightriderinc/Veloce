@@ -64,9 +64,12 @@ exactly one mode.
 ### Full runtime
 
 A full-runtime release contains qSearch, the CLI, the platform-native agent,
-the FIPS shared library, the PQC provider, and both build records. When the UI
-cannot reach an existing agent, it starts the packaged agent for the current
-user with EMS disabled and then obtains fresh runtime evidence.
+the FIPS shared library, the PQC provider, and both build records. The agent
+starts with the application: at launch the desktop reuses an agent that
+already answers, and otherwise starts the packaged agent for the current user
+with EMS disabled. A dashboard request that arrives during the start waits for
+it and then obtains fresh runtime evidence. The agent keeps running after
+`Quit Veloce`.
 
 The dashboard reports approved mode only when all of the following come from a
 live agent response:

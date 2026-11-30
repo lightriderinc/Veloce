@@ -528,6 +528,9 @@ class DesktopService:
         self.token = token
         self.server: Optional[ThreadingHTTPServer] = None
         self._bootstrap_attempted = False
+        # Held while the packaged agent is started and awaited, so a status
+        # request that arrives during the launch start waits for its result.
+        self._bootstrap_lock = threading.Lock()
         self.state_lock = threading.RLock()
         self.discovery: Dict[str, Any] = {
             "state": "idle", "trigger": "", "started_at": None,
@@ -915,9 +918,8 @@ class DesktopService:
         except RuntimeError as exc:
             detail = str(exc)
             if "cannot connect" in detail:
-                if not self._start_packaged_agent():
+                if not self._agent_started_for_retry():
                     raise
-                time.sleep(1.0)
                 return run_json_command(command, timeout=30)
             # "veloce kex: <op> failed: ..." is an agent failure; any other
             # "veloce kex:" line is the CLI refusing the message it was given.
@@ -1074,6 +1076,49 @@ class DesktopService:
         (state / "agent.pid").write_text(f"{process.pid}\n", encoding="ascii")
         return True
 
+    def _agent_answers(self, cli: Path) -> bool:
+        try:
+            run_json_command([str(cli), "--json", "status"], timeout=10)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            return False
+        return True
+
+    def start_agent_at_launch(self, wait_s: float = 10.0) -> bool:
+        """Start the packaged agent with the application (full-runtime
+        packages only). An agent that already answers is reused. True only
+        when the agent answers a status request."""
+        if self._packaged_endpoint() is None:
+            return False
+        cli = self._runtime_cli()
+        if cli is None:
+            return False
+        with self._bootstrap_lock:
+            if self._agent_answers(cli):
+                return True
+            if not self._start_packaged_agent():
+                return False
+            deadline = time.monotonic() + wait_s
+            while time.monotonic() < deadline:
+                time.sleep(0.25)
+                if self._agent_answers(cli):
+                    return True
+            return False
+
+    def _agent_started_for_retry(self) -> bool:
+        """After a failed CLI call: True when one retry is worthwhile, either
+        because this call started the packaged agent or because the launch
+        start was in progress and has now finished."""
+        if not self._bootstrap_lock.acquire(blocking=False):
+            with self._bootstrap_lock:
+                return True
+        try:
+            started = self._start_packaged_agent()
+        finally:
+            self._bootstrap_lock.release()
+        if started:
+            time.sleep(1.0)
+        return started
+
     def _runtime_cli(self) -> Optional[Path]:
         """The CLI, when this installation can have an agent to talk to. A
         discovery-only package has none, so the CLI is not started there."""
@@ -1112,8 +1157,7 @@ class DesktopService:
                 break
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 snapshot["message"] = str(exc)
-                if attempt == 0 and self._start_packaged_agent():
-                    time.sleep(1.0)
+                if attempt == 0 and self._agent_started_for_retry():
                     continue
                 return snapshot
         snapshot.update({
@@ -1466,6 +1510,10 @@ def main() -> int:
     # Automatic discovery starts at launch when a key is already active; the
     # stored key is re-checked in the background when a check is due.
     service.qsearch_overview()
+    # The packaged agent starts with the application, not at the first
+    # dashboard request. A discovery-only package has no agent to start.
+    threading.Thread(target=service.start_agent_at_launch, daemon=True,
+                     name="agent-launch").start()
     if not args.no_browser:
         threading.Timer(
             0.25, lambda: open_interface(url, not args.browser_tab)).start()
