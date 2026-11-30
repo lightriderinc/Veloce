@@ -44,8 +44,9 @@ On macOS 14 and earlier, Control-click Veloce and choose `Open` instead.
 
 ## 4. Use
 
-Veloce Desktop starts a local service on this computer only and opens your
-browser. Nothing listens on the network, and no scanned content leaves the
+Veloce Desktop starts a local service on this computer only and opens its
+own window (it uses Google Chrome or Microsoft Edge for the window; without it, the page
+opens as a tab of your default browser). Nothing listens on the network, and no scanned content leaves the
 machine. The only outbound request is the API-key check with the Lightrider
 EMS.
 
@@ -61,9 +62,9 @@ EMS.
   by copy and paste or as saved files, and compare the confirmation code on
   both screens. It needs the Veloce FIPS runtime on both computers;
   discovery-only downloads show it as unavailable.
-- **Dashboard**: live data appears only when the
-  Veloce FIPS runtime is installed. Release downloads are discovery-only and
-  show `Agent unavailable` and `No live data`; that is expected.
+- **Dashboard**: live status appears only when the Veloce FIPS runtime (the
+  agent) is installed. Discovery-only downloads show `Veloce agent is not
+  running` and a disabled cloud entropy switch; that is expected.
 
 Click `Quit Veloce` in the sidebar to stop the local service.
 

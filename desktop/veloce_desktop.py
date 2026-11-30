@@ -1282,10 +1282,58 @@ class DesktopHandler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
 
+def app_window_command(url: str, system: Optional[str] = None) -> Optional[List[str]]:
+    """Command that shows the page in its own application window (no tabs,
+    no address bar) using a Chromium browser already on the computer:
+    Microsoft Edge on Windows, Chrome or Edge elsewhere. None when no such
+    browser is found; the caller then uses the default browser."""
+    system = system or platform.system()
+    candidates: List[Path] = []
+    if system == "Windows":
+        for variable in ("ProgramFiles(x86)", "ProgramFiles", "LocalAppData"):
+            root = os.environ.get(variable)
+            if root:
+                candidates.append(Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+                candidates.append(Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe")
+    elif system == "Darwin":
+        candidates = [
+            Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+        ]
+    else:
+        for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(Path(found))
+    for candidate in candidates:
+        if candidate.is_file():
+            return [str(candidate), f"--app={url}", "--window-size=1180,860"]
+    return None
+
+
+def open_interface(url: str, use_window: bool = True) -> str:
+    """Show the interface: an application window when possible, otherwise a
+    tab of the default browser. Returns which one was used."""
+    command = app_window_command(url) if use_window else None
+    if command:
+        try:
+            subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+            return "window"
+        except OSError:
+            pass
+    webbrowser.open(url)
+    return "browser"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-browser", action="store_true",
                         help="start the local UI server without opening a browser")
+    parser.add_argument("--browser-tab", action="store_true",
+                        help="open a tab of the default browser instead of "
+                             "an application window")
     parser.add_argument("--port", type=int, default=0,
                         help="loopback port; 0 chooses an available port")
     args = parser.parse_args()
@@ -1301,7 +1349,8 @@ def main() -> int:
     # stored key is re-checked in the background when a check is due.
     service.qsearch_overview()
     if not args.no_browser:
-        threading.Timer(0.25, lambda: webbrowser.open(url)).start()
+        threading.Timer(
+            0.25, lambda: open_interface(url, not args.browser_tab)).start()
     else:
         print(url, flush=True)
     try:

@@ -100,8 +100,8 @@
 \toprule
 Organization & Lightrider Inc \\
 Product & Veloce: cryptographic search SDK + FIPS entropy generator \\
-Version & 0.7 (desktop qSearch and key-exchange additions; reduced desktop pages; key exchange between two computers; single-list dashboard) \\
-Date & November 29, 2026 \\
+Version & 0.8 (desktop qSearch and key-exchange additions; reduced desktop pages; key exchange between two computers; single-list dashboard; application window and centered layout) \\
+Date & November 30, 2026 \\
 Prepared for & Martin Guo, Quantum Applied Scientist \\
 Status & Linux reference implementation complete (release 1.3.0); Windows FIPS track
   unblocked by the wolfSSL confirmations of 2026-08-27; qSearch API key, automatic
@@ -1231,6 +1231,15 @@ The Veloce Desktop application (\code{desktop/}, a local web UI served only on
 \code{127.0.0.1}; it reaches the agent through the Veloce CLI over IPC and never loads
 wolfCrypt) has three pages: dashboard, qSearch, and key exchange. It has no entropy
 page.
+
+\textbf{Window and layout (2026-11-30).} At launch the desktop shows the page in its own
+application window, without tabs or an address bar, by starting a Chromium browser
+that is already installed with \code{-{}-app=<url>}: Microsoft Edge on Windows, Google
+Chrome or Microsoft Edge on macOS and Linux. When none is found, or with
+\code{-{}-browser-tab}, the page opens as a tab of the default browser. The server, the
+loopback binding, and the per-launch token are the same in both cases; no browser
+component is packaged. The title bar and every page share one centered column of at
+most 1080 pixels beside the navigation.
 
 \textbf{Dashboard layout (revised 2026-11-29).} The dashboard shows, in this order:
 \begin{enumerate}

@@ -608,3 +608,36 @@ def test_cli_refusals_and_a_lost_key_are_input_errors(desktop, kex_cli, monkeypa
     with pytest.raises(ValueError, match="no longer holds this key pair"):
         desktop.kex_finish(KEX_CT)
     assert desktop.kex_state()["offer"] is None
+
+
+# ------------------------------------------------ application window
+
+def test_windows_opens_an_application_window_with_edge(tmp_path, monkeypatch):
+    edge = tmp_path / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+    edge.parent.mkdir(parents=True)
+    edge.write_bytes(b"")
+    for name in ("ProgramFiles(x86)", "ProgramFiles", "LocalAppData"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    url = "http://127.0.0.1:5000/?token=t"
+    command = veloce_desktop.app_window_command(url, "Windows")
+    assert command[0] == str(edge) and f"--app={url}" in command
+
+
+def test_interface_falls_back_to_the_default_browser(monkeypatch):
+    opened = []
+    monkeypatch.setattr(veloce_desktop, "app_window_command", lambda url: None)
+    monkeypatch.setattr(veloce_desktop.webbrowser, "open", opened.append)
+    assert veloce_desktop.open_interface("http://127.0.0.1:1/?token=t") == "browser"
+    assert opened == ["http://127.0.0.1:1/?token=t"]
+
+    # A window command that cannot start also falls back.
+    monkeypatch.setattr(veloce_desktop, "app_window_command",
+                        lambda url: ["/nonexistent/veloce-test-browser", url])
+    assert veloce_desktop.open_interface("http://127.0.0.1:1/?token=t") == "browser"
+
+    # --browser-tab: the window is not attempted.
+    monkeypatch.setattr(veloce_desktop, "app_window_command",
+                        lambda url: pytest.fail("window must not be tried"))
+    assert veloce_desktop.open_interface("u", use_window=False) == "browser"
+

@@ -1,6 +1,6 @@
 # Veloce V1 status: pre-release
 
-Spec: plan/veloce-engineering-guide.pdf (v0.7, 2026-11-29).
+Spec: plan/veloce-engineering-guide.pdf (v0.8, 2026-11-30).
 Date: 2026-11-27. Version: 1.3.0 plus the unreleased changes below. Platform
 validated by this run: Linux x86-64. Gate battery: `bash scripts/run_gates.sh`,
 92 tests, all passing.
@@ -65,6 +65,12 @@ was changed; these changes are not in a published release.
    section. The four value cards, the validation panel, the module panel,
    and the Refresh button were removed; the page refreshes itself every 60
    seconds while visible.
+
+8. **Application window and centered layout (2026-11-30, spec 6.3).** The
+   desktop opens in its own window through an installed Chromium browser
+   (`--app`), with the default browser as fallback (`--browser-tab` forces
+   it). All pages share one centered column. The window path is covered by
+   unit tests only; it has not been run on Windows or macOS.
 
 Open items from this change: a signed entitlement endpoint on the EMS to
 replace the one-byte check; whether the `qsearch` and `veloce scan` command

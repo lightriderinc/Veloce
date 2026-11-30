@@ -35,8 +35,9 @@ and then `Run anyway`. Signed builds will remove this step.
 
 ## 3. Run
 
-Veloce Desktop starts a local service on this computer only and opens your
-browser. Nothing listens on the network, and no scanned content leaves the
+Veloce Desktop starts a local service on this computer only and opens its
+own window (it uses Microsoft Edge for the window; without it, the page
+opens as a tab of your default browser). Nothing listens on the network, and no scanned content leaves the
 machine. The only outbound request is the API-key check with the Lightrider
 EMS.
 
@@ -52,10 +53,10 @@ EMS.
   by copy and paste or as saved files, and compare the confirmation code on
   both screens. It needs the Veloce FIPS runtime on both computers;
   discovery-only downloads show it as unavailable.
-- **Dashboard**: this page shows live data only
-  when the Veloce FIPS runtime is installed. Release packages downloaded
-  from GitHub are discovery-only, so it displays `Agent unavailable` and
-  `No live data`. That is expected and not an error.
+- **Dashboard**: this page shows live status only when the Veloce FIPS
+  runtime (the agent) is installed. The Windows packages built so far are
+  discovery-only, so it displays `Veloce agent is not running` and the
+  cloud entropy switch is disabled. That is expected and not an error.
 
 Click `Quit Veloce` in the sidebar to stop the local service.
 
