@@ -60,6 +60,34 @@ EMS.
 
 Click `Quit Veloce` in the sidebar to stop the local service.
 
+## Windows blocked a Veloce component
+
+Message: `Windows blocked qsearch.exe with an application control policy`
+(Windows error 4551, "An Application Control policy has blocked this file").
+
+Windows refused to start a program inside the Veloce folder. This comes from
+Smart App Control on Windows 11, or from an application control policy set by
+an organization (App Control for Business, AppLocker). Current Veloce builds
+are not signed with a publisher certificate, and these policies block
+programs that are unsigned or run from a folder the policy does not trust.
+
+What to do, in this order:
+
+1. Install with the MSI (`C:\Program Files\Veloce`) and start Veloce from the
+   Start menu. Policies that trust installed programs often block the same
+   files when they run from `Downloads` or the desktop.
+2. On a computer managed by an organization, ask the administrator to allow
+   the Veloce folder or its file hashes (`SHA256SUMS-windows-x86_64.txt`).
+3. On a personal computer, check `Windows Security`, `App & browser control`,
+   `Smart App Control`. While it is on, an unsigned program runs only when
+   Microsoft's reputation service accepts it; Veloce cannot influence that
+   decision. Turning Smart App Control off is a security decision for the
+   owner of the computer.
+
+A build signed with a Lightrider code-signing certificate is not blocked by
+these policies. `installer\windows\build-release.ps1 -CertificateThumbprint`
+signs `Veloce.exe`, the bundled programs, and the MSI.
+
 ## 4. Reports
 
 Each scan writes a folder under `Documents\Veloce Reports`:

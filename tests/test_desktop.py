@@ -725,3 +725,52 @@ def test_key_routing_between_the_ems_and_the_platform(monkeypatch):
     assert check(VALID_KEY, "ems") == ("invalid", "e", "ems")
     assert check(VALID_KEY, "platform") == ("valid", "p", "platform")
 
+
+# ------------------------------------------------ blocked helper programs
+
+def _blocked(*args, **kwargs):
+    error = OSError("An Application Control policy has blocked this file")
+    error.winerror = 4551
+    raise error
+
+
+def test_a_helper_blocked_by_windows_policy_is_reported_in_plain_words(monkeypatch):
+    monkeypatch.setattr(veloce_desktop.subprocess, "run", _blocked)
+    with pytest.raises(RuntimeError) as raised:
+        veloce_desktop.run_json_command([r"C:\Veloce\bin\qsearch.exe", "auto"])
+    text = str(raised.value)
+    assert "Windows blocked qsearch.exe" in text
+    assert "application control policy" in text and "WinError" not in text
+    # Any other launch failure keeps its cause.
+    monkeypatch.setattr(veloce_desktop.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("gone")))
+    with pytest.raises(RuntimeError, match="Cannot start veloce: gone"):
+        veloce_desktop.run_json_command(["/opt/veloce/bin/veloce", "status"])
+
+
+def test_a_blocked_scanner_fails_the_run_with_that_message(desktop, monkeypatch, tmp_path):
+    monkeypatch.setattr(veloce_desktop.subprocess, "run", _blocked)
+    monkeypatch.setattr(desktop, "_agent_cbom_file", lambda *_: None)
+    desktop._run_discovery(tmp_path / "qsearch.exe")
+    assert desktop.discovery["state"] == "failed"
+    assert "Windows blocked qsearch.exe" in desktop.discovery["error"]
+
+
+def test_a_discovery_only_package_never_starts_the_cli(desktop, monkeypatch):
+    """No agent exists in a discovery-only package, so nothing is launched to
+    ask for one: the dashboard, cloud entropy and key exchange stay quiet."""
+    monkeypatch.setattr(veloce_desktop, "find_tool",
+                        lambda *_: Path("/opt/veloce/bin/veloce"))
+    monkeypatch.setattr(desktop, "_release_manifest",
+                        lambda: {"mode": "discovery-only"})
+    monkeypatch.setattr(veloce_desktop, "run_json_command",
+                        lambda *a, **k: pytest.fail("the CLI was started"))
+    monkeypatch.setattr(veloce_desktop.subprocess, "run",
+                        lambda *a, **k: pytest.fail("a program was started"))
+    snapshot = desktop.fips_snapshot()
+    assert snapshot["live"] is False and "discovery-only" in snapshot["message"]
+    assert desktop.entropy_snapshot()["live"] is False
+    assert desktop.kex_state() == {"available": False, "offer": None}
+    assert desktop._agent_cbom_file(Path("/tmp")) is None
+    with pytest.raises(RuntimeError, match="discovery-only"):
+        desktop.kex_offer()

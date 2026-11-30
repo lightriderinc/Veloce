@@ -1,6 +1,6 @@
 # Veloce V1 status: pre-release
 
-Spec: plan/veloce-engineering-guide.pdf (v0.9, 2026-11-30).
+Spec: plan/veloce-engineering-guide.pdf (v0.10, 2026-11-30).
 Date: 2026-11-27. Version: 1.3.0 plus the unreleased changes below. Platform
 validated by this run: Linux x86-64. Gate battery: `bash scripts/run_gates.sh`,
 92 tests, all passing.
@@ -93,6 +93,14 @@ was changed; these changes are not in a published release.
 12. **Dashboard operating environment (2026-11-30).** The row shows the
     computer the agent runs on; the module's build environment is under
     Details as `Module built on`.
+
+13. **Windows application control (2026-11-30).** A helper blocked by
+    Smart App Control or an organization policy (Windows error 4551) is
+    reported in plain words, and a discovery-only package no longer starts
+    `veloce.exe` at all. This does not unblock `qsearch.exe`: unsigned
+    builds stay subject to such policies until the Windows build is signed
+    with a Lightrider code-signing certificate (`docs/windows-quickstart.md`,
+    "Windows blocked a Veloce component").
 
 Open items from this change: a signed entitlement endpoint on the EMS to
 replace the one-byte check; whether the `qsearch` and `veloce scan` command

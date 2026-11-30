@@ -100,7 +100,7 @@
 \toprule
 Organization & Lightrider Inc \\
 Product & Veloce: cryptographic search SDK + FIPS entropy generator \\
-Version & 0.9 (desktop qSearch and key-exchange additions; reduced desktop pages; key exchange between two computers; single-list dashboard; application window; platform API keys; source relevance rules; two-laptop test) \\
+Version & 0.10 (desktop qSearch and key-exchange additions; reduced desktop pages; key exchange between two computers; single-list dashboard; application window; platform API keys; source relevance rules; two-laptop test) \\
 Date & November 30, 2026 \\
 Prepared for & Martin Guo, Quantum Applied Scientist \\
 Status & Linux reference implementation complete (release 1.3.0); Windows FIPS track
@@ -1287,6 +1287,19 @@ Chrome or Microsoft Edge on macOS and Linux. When none is found, or with
 loopback binding, and the per-launch token are the same in both cases; no browser
 component is packaged. The title bar and every page share one centered column of at
 most 1080 pixels beside the navigation.
+
+\textbf{Helper programs and application control (2026-11-30).} The desktop starts two
+native programs: \code{qsearch} for discovery and \code{veloce} for every agent
+operation. A discovery-only package has no agent, so the desktop does not start
+\code{veloce} there: the dashboard, the cloud-entropy switch, and the key-exchange page
+report the missing runtime without launching anything. When Windows refuses to start a
+helper under an application control policy (Smart App Control, App Control for
+Business, AppLocker; Windows errors 4551 and 1260), the desktop reports which program
+was blocked and why, in place of the raw system error. Unsigned builds remain subject
+to such policies: the remedy is an Authenticode signature
+(\code{build-release.ps1 -CertificateThumbprint}, Section~\ref{sec:api}), which
+requires a Lightrider code-signing certificate that the build workflows do not yet
+hold.
 
 \textbf{Dashboard layout (revised 2026-11-29).} The dashboard shows, in this order:
 \begin{enumerate}

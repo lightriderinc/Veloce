@@ -171,15 +171,35 @@ def _subprocess_kwargs() -> Dict[str, Any]:
     return {}
 
 
+# Windows error codes returned when an application control policy (Smart App
+# Control, App Control for Business, AppLocker) refuses to start a program.
+POLICY_BLOCK_WINERRORS = (4551, 1260)
+
+
+def launch_error(exc: OSError, program: str) -> RuntimeError:
+    """A readable error for a helper program that could not be started."""
+    if getattr(exc, "winerror", None) in POLICY_BLOCK_WINERRORS:
+        return RuntimeError(
+            f"Windows blocked {program} with an application control policy "
+            "(Smart App Control, or a policy set by your organization). "
+            "Veloce did not run it. Install Veloce with the MSI instead of "
+            "running it from a download folder; if it is still blocked, the "
+            "policy must allow Veloce or the build must be code-signed.")
+    return RuntimeError(f"Cannot start {program}: {exc}")
+
+
 def run_json_command(command: List[str], timeout: int = 20) -> Dict[str, Any]:
-    completed = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-        **_subprocess_kwargs(),
-    )
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            **_subprocess_kwargs(),
+        )
+    except OSError as exc:
+        raise launch_error(exc, re.split(r"[\\/]", command[0])[-1]) from exc
     if completed.returncode != 0:
         detail = completed.stderr.strip() or completed.stdout.strip()
         raise RuntimeError(detail or f"command exited {completed.returncode}")
@@ -784,7 +804,7 @@ class DesktopService:
 
     def _agent_cbom_file(self, directory: Path) -> Optional[Path]:
         """Export the agent's own CBOM records for the merge, when it runs."""
-        cli = find_tool("veloce", "VELOCE_CLI")
+        cli = self._runtime_cli()
         if cli is None:
             return None
         self._packaged_endpoint()
@@ -819,11 +839,15 @@ class DesktopService:
             agent_cbom = self._agent_cbom_file(staging)
             if agent_cbom is not None:
                 command += ["--merge-agent-cbom", str(agent_cbom)]
-            completed = subprocess.run(
-                command, capture_output=True, text=True, check=False,
-                **_subprocess_kwargs())
-            if agent_cbom is not None:
-                agent_cbom.unlink(missing_ok=True)
+            try:
+                completed = subprocess.run(
+                    command, capture_output=True, text=True, check=False,
+                    **_subprocess_kwargs())
+            except OSError as exc:
+                raise launch_error(exc, qsearch.name) from exc
+            finally:
+                if agent_cbom is not None:
+                    agent_cbom.unlink(missing_ok=True)
             if completed.returncode != 0:
                 detail = completed.stderr.strip() or completed.stdout.strip()
                 raise RuntimeError(detail or f"qSearch exited {completed.returncode}")
@@ -878,7 +902,7 @@ class DesktopService:
         """Run one key-exchange command of the CLI (spec 6.4). Every
         cryptographic operation runs in the agent; a message the CLI refuses
         is reported as an input error."""
-        cli = find_tool("veloce", "VELOCE_CLI")
+        cli = self._runtime_cli()
         if cli is None:
             raise RuntimeError(_discovery_only_message(
                 self._release_manifest(),
@@ -917,7 +941,7 @@ class DesktopService:
         with self._kex_lock:
             offer = self._kex_offer
         return {
-            "available": find_tool("veloce", "VELOCE_CLI") is not None,
+            "available": self._runtime_cli() is not None,
             "offer": ({name: offer[name] for name in KEX_OFFER_FIELDS}
                       if offer else None),
         }
@@ -1050,6 +1074,14 @@ class DesktopService:
         (state / "agent.pid").write_text(f"{process.pid}\n", encoding="ascii")
         return True
 
+    def _runtime_cli(self) -> Optional[Path]:
+        """The CLI, when this installation can have an agent to talk to. A
+        discovery-only package has none, so the CLI is not started there."""
+        manifest = self._release_manifest() or {}
+        if manifest.get("mode") == "discovery-only":
+            return None
+        return find_tool("veloce", "VELOCE_CLI")
+
     def fips_snapshot(self) -> Dict[str, Any]:
         # Export the packaged endpoint before the first CLI call so a second
         # desktop process reconnects to the existing per-user macOS agent.
@@ -1069,7 +1101,7 @@ class DesktopService:
                 self._release_manifest(),
                 "Veloce native agent is not installed or not running."),
         }
-        cli = find_tool("veloce", "VELOCE_CLI")
+        cli = self._runtime_cli()
         if cli is None:
             return snapshot
         for attempt in range(2):
@@ -1096,7 +1128,7 @@ class DesktopService:
         return snapshot
 
     def run_self_test(self) -> Dict[str, Any]:
-        cli = find_tool("veloce", "VELOCE_CLI")
+        cli = self._runtime_cli()
         if cli is None:
             raise RuntimeError("Veloce CLI is not installed in this release")
         return run_json_command([str(cli), "--json", "self-test"], timeout=120)
@@ -1117,7 +1149,7 @@ class DesktopService:
                 self._release_manifest(),
                 "Veloce native agent is not installed or not running."),
         }
-        cli = find_tool("veloce", "VELOCE_CLI")
+        cli = self._runtime_cli()
         if cli is None:
             return snapshot
         try:
@@ -1146,7 +1178,7 @@ class DesktopService:
     def set_entropy_mixin(self, enabled: bool) -> Dict[str, Any]:
         """Turn the cloud mix-in on or off. Enabling also switches EMS mode on
         when the agent still has it disabled (the shipped default)."""
-        cli = find_tool("veloce", "VELOCE_CLI")
+        cli = self._runtime_cli()
         if cli is None:
             raise RuntimeError("Veloce CLI is not installed in this release")
         try:
