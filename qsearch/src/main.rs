@@ -203,7 +203,9 @@ fn main() {
 
     write_json(&out_dir, &findings, files_scanned, &scope, mode, &agent_records);
     write_csv(&out_dir, &findings);
+    let host_started = std::time::Instant::now();
     let host = hostinfo::collect();
+    let host_info_ms = host_started.elapsed().as_millis();
     let eval = evaluation::evaluate(&findings);
     cbom::write(&out_dir, &findings, &eval, &host, &scope, mode, VERSION, now());
     let profile = inventory::Profile::load(profile_path.as_deref());
@@ -229,6 +231,7 @@ fn main() {
         started_epoch,
         started.elapsed(),
         agent_records.is_some(),
+        host_info_ms,
     );
     if !quiet {
         print_client_summary(&out_dir, &findings, mode);
@@ -346,6 +349,7 @@ fn write_run_log(
     started_epoch: u64,
     elapsed: std::time::Duration,
     merged: bool,
+    host_info_ms: u128,
 ) {
     let mut log = String::new();
     log.push_str(&format!("qsearch {} run log\n", VERSION));
@@ -384,6 +388,11 @@ fn write_run_log(
         ));
     }
     log.push_str(&format!("agent_records_merged: {}\n", merged));
+    // Where the time of a host run went.
+    for (name, ms) in system::timings() {
+        log.push_str(&format!("collector_ms_{}: {}\n", name, ms));
+    }
+    log.push_str(&format!("host_info_ms: {}\n", host_info_ms));
     log.push_str(
         "outputs: findings.json findings.csv cbom.cdx.json \
                   m2302-inventory.json m2302-inventory.csv evaluation.json \

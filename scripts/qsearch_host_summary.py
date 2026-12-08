@@ -28,6 +28,7 @@ def main() -> int:
         findings = json.loads((out / "findings.json").read_text(encoding="utf-8"))
         cbom = json.loads((out / "cbom.cdx.json").read_text(encoding="utf-8"))
         inventory = json.loads((out / "m2302-inventory.json").read_text(encoding="utf-8"))
+        run_log = (out / "qsearch-run.log").read_text(encoding="utf-8")
 
     kinds = Counter()
     for finding in findings["findings"]:
@@ -45,6 +46,9 @@ def main() -> int:
               if f["algorithm"].startswith("OS certificate")]
     for detail in stores:
         print("certificate store:", detail[:300])
+    for line in run_log.splitlines():
+        if line.startswith(("duration_ms", "collector_ms_", "host_info_ms")):
+            print(line)
     print("CBOM components:", len(cbom["components"]),
           "| inventory entries:", len(inventory["entries"]))
     if cbom.get("specVersion") != "1.6" or not cbom["components"]:

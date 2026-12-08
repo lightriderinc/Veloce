@@ -68,6 +68,22 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+// Duration of each host collector, for the run log.
+static TIMINGS: std::sync::Mutex<Vec<(&'static str, u128)>> = std::sync::Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+fn timed(name: &'static str, findings: &mut Vec<Finding>, collector: fn(&mut Vec<Finding>)) {
+    let started = std::time::Instant::now();
+    collector(findings);
+    if let Ok(mut timings) = TIMINGS.lock() {
+        timings.push((name, started.elapsed().as_millis()));
+    }
+}
+
+pub fn timings() -> Vec<(&'static str, u128)> {
+    TIMINGS.lock().map(|t| t.clone()).unwrap_or_default()
+}
+
 fn push(
     findings: &mut Vec<Finding>,
     asset: String,
@@ -585,12 +601,12 @@ fn collect_processes(findings: &mut Vec<Finding>) {
 
 #[cfg(target_os = "linux")]
 pub fn collect(findings: &mut Vec<Finding>) {
-    collect_libraries(findings);
-    collect_kernel(findings);
-    collect_ssh(findings);
-    collect_cert_stores(findings);
-    collect_configs(findings);
-    collect_processes(findings);
+    timed("libraries", findings, collect_libraries);
+    timed("kernel", findings, collect_kernel);
+    timed("ssh", findings, collect_ssh);
+    timed("certificate_stores", findings, collect_cert_stores);
+    timed("configuration", findings, collect_configs);
+    timed("processes", findings, collect_processes);
 }
 
 #[cfg(target_os = "windows")]
@@ -795,11 +811,11 @@ fn collect_windows_identity_certs(findings: &mut Vec<Finding>) {
 
 #[cfg(target_os = "windows")]
 pub fn collect(findings: &mut Vec<Finding>) {
-    collect_windows_libraries(findings);
-    collect_windows_policy(findings);
-    collect_windows_cert_store(findings);
-    collect_windows_identity_certs(findings);
-    collect_ssh(findings);
+    timed("libraries", findings, collect_windows_libraries);
+    timed("fips_policy", findings, collect_windows_policy);
+    timed("trust_stores", findings, collect_windows_cert_store);
+    timed("personal_certificates", findings, collect_windows_identity_certs);
+    timed("ssh", findings, collect_ssh);
     if findings.is_empty() {
         push(
             findings,
@@ -977,10 +993,10 @@ fn collect_macos_keychain(findings: &mut Vec<Finding>) {
 
 #[cfg(target_os = "macos")]
 pub fn collect(findings: &mut Vec<Finding>) {
-    collect_macos_libraries(findings);
-    collect_macos_keychain(findings);
-    collect_macos_configs(findings);
-    collect_ssh(findings);
+    timed("libraries", findings, collect_macos_libraries);
+    timed("keychain", findings, collect_macos_keychain);
+    timed("configuration", findings, collect_macos_configs);
+    timed("ssh", findings, collect_ssh);
     push(
         findings,
         "macOS process inventory".to_string(),
