@@ -811,13 +811,18 @@ fn collect_windows_identity_certs(findings: &mut Vec<Finding>) {
             if !seen.insert(der.clone()) {
                 continue;
             }
-            findings.push(crate::certificate_finding(
+            let mut finding = crate::certificate_finding(
                 &der,
                 format!("Windows certificate store {}", store),
                 format!("certificate in the Windows {} store", store),
                 now(),
                 "host",
-            ));
+            );
+            // One asset per certificate: the store and the start of its
+            // SHA-256 fingerprint.
+            let short: String = finding.evidence.chars().take(23).collect();
+            finding.asset = format!("{} ({})", finding.asset, short);
+            findings.push(finding);
         }
     }
 }
