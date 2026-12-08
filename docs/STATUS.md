@@ -34,11 +34,14 @@ Version constants are 1.4.0. Not published as a release.
    `certificateNumber` under `certificateProperties`). No upload to
    SandboxAQ AQtive Guard or load into cbomkit has been performed;
    `docs/cbom-interoperability.md` records what each tool documents.
-5. **Windows collectors.** Certificate stores are read from the registry
-   (`reg query`), which removes the dependence of the previous `certutil`
-   text parsing on the display language. OpenSSH host keys and the Windows
-   product and version are collected. The serialized-certificate parser has
-   a unit test; the collectors themselves run only on Windows.
+5. **Windows collectors.** Certificate stores are read through CryptoAPI
+   (`CertOpenStore`, `CertEnumCertificatesInStore`, read-only), which removes
+   the dependence of the previous `certutil` text parsing on the display
+   language. OpenSSH host keys and the Windows product and version are
+   collected. The collectors run only on Windows; the release workflows run
+   them on `windows-latest` (`scripts/qsearch_host_summary.py`) and print the
+   duration of each collector. A registry query (`reg query /s`) of the trust
+   stores was measured at 45 seconds on that host and was not kept.
 6. **Agent start at launch.** A full-runtime desktop package starts the
    agent when the application launches (`start_agent_at_launch`).
 

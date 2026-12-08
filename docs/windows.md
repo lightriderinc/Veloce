@@ -15,7 +15,7 @@ self-test evidence.
 | Component | Status |
 |---|---|
 | qSearch source/cert scan | Full |
-| qSearch system inventory | Native collectors: installed cryptographic libraries, system cryptography policy, certificate stores read from the registry (trust stores as a count with key types; the Personal stores of the computer and the user per certificate, with key length), OpenSSH host keys and `sshd_config` under `%ProgramData%\ssh`, Windows product and version; unreadable locations are reported as explicit blind spots |
+| qSearch system inventory | Native collectors: installed cryptographic libraries, system cryptography policy, certificate stores read through the Windows certificate API (trust stores as a count with key types; the Personal stores of the computer and the user per certificate, with key length), OpenSSH host keys and `sshd_config` under `%ProgramData%\ssh`, Windows product and version; unreadable locations are reported as explicit blind spots |
 | Veloce agent + SDK + CLI | Builds and runs: named pipe `\\.\pipe\LightRider.PQC.v1` with a protected local ACL, `LoadLibraryExW` restricted search after SHA-256 verification, `BCryptGenRandom` as the Lightrider seed source |
 | Desktop app | Full UI (security dashboard, qSearch, entropy page); portable ZIP and MSI; full-runtime or discovery-only packaging |
 

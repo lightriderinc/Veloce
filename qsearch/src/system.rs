@@ -673,98 +673,112 @@ fn collect_windows_policy(findings: &mut Vec<Finding>) {
     }
 }
 
-// A certificate as Windows stores it (registry value `Blob`, or one file per
-// certificate under AppData): records of [property id u32][reserved u32]
-// [length u32][data], little endian. Property 32 holds the DER certificate.
-#[cfg(any(target_os = "windows", test))]
-pub fn cert_from_store_blob(blob: &[u8]) -> Option<&[u8]> {
-    let mut rest = blob;
-    while rest.len() >= 12 {
-        let id = u32::from_le_bytes(rest[0..4].try_into().ok()?);
-        let len = u32::from_le_bytes(rest[8..12].try_into().ok()?) as usize;
-        let end = 12usize.checked_add(len)?;
-        let data = rest.get(12..end)?;
-        if id == 32 {
-            return Some(data);
-        }
-        rest = &rest[end..];
-    }
-    None
-}
-
-#[cfg(any(target_os = "windows", test))]
-pub fn hex_decode(text: &str) -> Option<Vec<u8>> {
-    let t = text.trim();
-    if t.is_empty() || t.len() % 2 != 0 {
-        return None;
-    }
-    (0..t.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(t.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
-// (thumbprint, DER certificate) for every `Blob` value in the output of
-// `reg query <store>\Certificates /s`. The value layout does not depend on
-// the display language of Windows.
-#[cfg(any(target_os = "windows", test))]
-pub fn certs_from_reg_query(output: &str) -> Vec<(String, Vec<u8>)> {
-    let mut certs = Vec::new();
-    let mut thumbprint = String::new();
-    for line in output.lines() {
-        if line.starts_with("HKEY_") {
-            thumbprint = line.rsplit('\\').next().unwrap_or("").trim().to_string();
-        } else if let Some(hex) = line.split("REG_BINARY").nth(1) {
-            if let Some(der) = hex_decode(hex)
-                .as_deref()
-                .and_then(cert_from_store_blob)
-                .map(|d| d.to_vec())
-            {
-                certs.push((thumbprint.clone(), der));
-            }
-        }
-    }
-    certs
-}
-
+// Windows certificate stores, read through CryptoAPI (crypt32). A system
+// store is the union Windows itself uses: the registry, group policy and
+// enterprise locations. Read-only; nothing is added, removed or fetched.
 #[cfg(target_os = "windows")]
-fn registry_store(key: &str) -> Vec<(String, Vec<u8>)> {
-    Command::new("reg.exe")
-        .args(["query", key, "/s"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| certs_from_reg_query(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default()
+mod certstore {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct CertContext {
+        encoding_type: u32,
+        encoded: *const u8,
+        encoded_len: u32,
+        info: *const c_void,
+        store: *mut c_void,
+    }
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CertOpenStore(
+            provider: *const u8,
+            encoding_type: u32,
+            crypt_prov: usize,
+            flags: u32,
+            para: *const c_void,
+        ) -> *mut c_void;
+        fn CertEnumCertificatesInStore(
+            store: *mut c_void,
+            previous: *const CertContext,
+        ) -> *const CertContext;
+        fn CertCloseStore(store: *mut c_void, flags: u32) -> i32;
+    }
+
+    const CERT_STORE_PROV_SYSTEM_W: usize = 10;
+    const CERT_STORE_OPEN_EXISTING_FLAG: u32 = 0x0000_4000;
+    const CERT_STORE_READONLY_FLAG: u32 = 0x0000_8000;
+    pub const CURRENT_USER: u32 = 0x0001_0000;
+    pub const LOCAL_MACHINE: u32 = 0x0002_0000;
+
+    // DER certificates of one system store; None when it cannot be opened.
+    pub fn certificates(location: u32, name: &str) -> Option<Vec<Vec<u8>>> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: the provider constant and a NUL-terminated UTF-16 store
+        // name are what CertOpenStore documents for a system store. Each
+        // context returned by the enumeration is valid until the next call,
+        // which frees it; its bytes are copied before that call. The store
+        // is closed once the enumeration has returned NULL.
+        unsafe {
+            let store = CertOpenStore(
+                CERT_STORE_PROV_SYSTEM_W as *const u8,
+                0,
+                0,
+                location | CERT_STORE_OPEN_EXISTING_FLAG | CERT_STORE_READONLY_FLAG,
+                wide.as_ptr() as *const c_void,
+            );
+            if store.is_null() {
+                return None;
+            }
+            let mut certs = Vec::new();
+            let mut context = CertEnumCertificatesInStore(store, std::ptr::null());
+            while !context.is_null() {
+                let c = &*context;
+                if !c.encoded.is_null() && c.encoded_len > 0 {
+                    certs.push(std::slice::from_raw_parts(c.encoded, c.encoded_len as usize).to_vec());
+                }
+                context = CertEnumCertificatesInStore(store, context);
+            }
+            CertCloseStore(store, 0);
+            Some(certs)
+        }
+    }
 }
 
 // Trust anchors: one finding with the count and the key types. They are
 // issued by third parties, so they are context, not migration work.
 #[cfg(target_os = "windows")]
 fn collect_windows_cert_store(findings: &mut Vec<Finding>) {
-    let mut tally = KeyTally::default();
-    let mut count = 0usize;
-    for store in ["ROOT", "AuthRoot"] {
-        let key = format!(r"HKLM\SOFTWARE\Microsoft\SystemCertificates\{}\Certificates", store);
-        for (_, der) in registry_store(&key) {
-            tally.add(&der);
-            count += 1;
+    match certstore::certificates(certstore::LOCAL_MACHINE, "Root") {
+        Some(certs) => {
+            let mut tally = KeyTally::default();
+            for der in &certs {
+                tally.add(der);
+            }
+            push(
+                findings,
+                "Windows LocalMachine Root certificate store".to_string(),
+                format!("OS certificate store: {} observed certificates", certs.len()),
+                "authentication (trust anchors)",
+                "context",
+                "info",
+                r"Windows certificate store LocalMachine\Root".to_string(),
+                format!(
+                    "Windows trust store (trust anchors issued by third parties); {}",
+                    tally.summary()
+                ),
+            );
         }
-    }
-    if count > 0 {
-        push(
+        None => push(
             findings,
-            "Windows LocalMachine Root certificate store".to_string(),
-            format!("OS certificate store: {} observed certificates", count),
-            "authentication (trust anchors)",
+            r"Windows certificate store LocalMachine\Root".to_string(),
+            "the certificate store could not be opened".to_string(),
+            "coverage limitation",
             "context",
             "info",
-            r"HKLM\SOFTWARE\Microsoft\SystemCertificates (ROOT, AuthRoot)".to_string(),
-            format!(
-                "Windows trust store (trust anchors issued by third parties); {}",
-                tally.summary()
-            ),
-        );
+            "CertOpenStore".to_string(),
+            "trust anchors of this computer are not in the report".to_string(),
+        ),
     }
 }
 
@@ -773,38 +787,37 @@ fn collect_windows_cert_store(findings: &mut Vec<Finding>) {
 #[cfg(target_os = "windows")]
 fn collect_windows_identity_certs(findings: &mut Vec<Finding>) {
     let mut seen: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
-    let mut add = |findings: &mut Vec<Finding>, store: &str, id: &str, der: Vec<u8>| {
-        if !seen.insert(der.clone()) {
-            return;
-        }
-        findings.push(crate::certificate_finding(
-            &der,
-            format!(r"Windows certificate store {} ({})", store, id),
-            format!("certificate in the Windows {} store", store),
-            now(),
-            "host",
-        ));
-    };
-    for (store, key) in [
-        (r"LocalMachine\My", r"HKLM\SOFTWARE\Microsoft\SystemCertificates\MY\Certificates"),
-        (r"CurrentUser\My", r"HKCU\Software\Microsoft\SystemCertificates\My\Certificates"),
+    for (store, location) in [
+        (r"LocalMachine\My", certstore::LOCAL_MACHINE),
+        (r"CurrentUser\My", certstore::CURRENT_USER),
     ] {
-        for (id, der) in registry_store(key) {
-            add(findings, store, &id, der);
-        }
-    }
-    // The user's Personal store keeps one file per certificate.
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        let dir = PathBuf::from(appdata).join(r"Microsoft\SystemCertificates\My\Certificates");
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                if let Ok(blob) = fs::read(entry.path()) {
-                    if let Some(der) = cert_from_store_blob(&blob) {
-                        let id = entry.file_name().to_string_lossy().to_string();
-                        add(findings, r"CurrentUser\My", &id, der.to_vec());
-                    }
-                }
+        let certs = match certstore::certificates(location, "My") {
+            Some(certs) => certs,
+            None => {
+                push(
+                    findings,
+                    format!("Windows certificate store {}", store),
+                    "the certificate store could not be opened".to_string(),
+                    "coverage limitation",
+                    "context",
+                    "info",
+                    "CertOpenStore".to_string(),
+                    "certificates of this store are not in the report".to_string(),
+                );
+                continue;
             }
+        };
+        for der in certs {
+            if !seen.insert(der.clone()) {
+                continue;
+            }
+            findings.push(crate::certificate_finding(
+                &der,
+                format!("Windows certificate store {}", store),
+                format!("certificate in the Windows {} store", store),
+                now(),
+                "host",
+            ));
         }
     }
 }
@@ -1034,34 +1047,4 @@ pub fn collect(findings: &mut Vec<Finding>) {
         "portable source scanner remains available".to_string(),
         "Use qsearch scan <path> for source and certificate discovery".to_string(),
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn windows_store_blob_yields_the_certificate_property() {
-        let mut blob: Vec<u8> = Vec::new();
-        for (id, data) in [(3u32, vec![0xaa; 20]), (32u32, vec![0x30, 0x03, 1, 2, 3]), (4u32, vec![9])] {
-            blob.extend(id.to_le_bytes());
-            blob.extend(1u32.to_le_bytes());
-            blob.extend((data.len() as u32).to_le_bytes());
-            blob.extend(data);
-        }
-        assert_eq!(cert_from_store_blob(&blob), Some(&[0x30u8, 0x03, 1, 2, 3][..]));
-        assert_eq!(cert_from_store_blob(&blob[..10]), None);
-        assert_eq!(cert_from_store_blob(&[]), None);
-
-        let hex: String = blob.iter().map(|b| format!("{:02X}", b)).collect();
-        let output = format!(
-            "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\SystemCertificates\\MY\\Certificates\\ABCDEF01\r\n    Blob    REG_BINARY    {}\r\n\r\n",
-            hex
-        );
-        let certs = certs_from_reg_query(&output);
-        assert_eq!(certs.len(), 1);
-        assert_eq!(certs[0].0, "ABCDEF01");
-        assert_eq!(certs[0].1, vec![0x30, 0x03, 1, 2, 3]);
-        assert!(certs_from_reg_query("    Blob    REG_BINARY    0G\r\n").is_empty());
-    }
 }
