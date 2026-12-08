@@ -560,23 +560,166 @@ def test_discovery_runs_automatically_and_fills_the_cbom_view(desktop, tmp_path)
     classified = counts["pqc_ready"] + counts["quantum_vulnerable"]
     assert evaluation["readiness_percent"] == int(
         100 * counts["pqc_ready"] / classified + 0.5)
-    assert result["cbom"] == {"format": "CycloneDX", "spec_version": "1.6",
-                              "components": counts["assets"]}
+    assert result["cbom"]["format"] == "CycloneDX"
+    assert result["cbom"]["spec_version"] == "1.6"
+    assert result["cbom"]["components"] >= counts["assets"]
     assert set(veloce_desktop.REPORT_FILES) <= set(result["outputs"])
     report = Path(result["output"])
     assert report == desktop.automatic_report_dir() and (report / "cbom.cdx.json").is_file()
 
-    # A new launch shows the previous report at once and starts its own run.
+    # A new launch shows the previous report at once. The schedule decides
+    # whether a scan is due; a report made a moment ago is not rescanned.
     relaunched = veloce_desktop.DesktopService("token")
     first = relaunched.qsearch_overview()
     assert first["result"]["generated_unix"] == result["generated_unix"]
-    assert first["discovery"]["state"] in ("running", "complete")
-    assert first["discovery"]["trigger"] == "launch"
-    _wait_for_discovery(relaunched)
+    assert first["discovery"]["state"] == "idle"
+    assert first["schedule"]["next_due_unix"] == \
+        result["generated_unix"] + 24 * 3600
 
     # Removing the key hides the results again.
     desktop.remove_license()
     assert desktop.qsearch_overview()["result"] is None
+
+
+# ----------------------------------------------- scan schedule (spec 4.8)
+
+@pytest.fixture()
+def scheduled(desktop, monkeypatch):
+    """An active key, a qSearch stand-in, and recorded scan starts."""
+    _store_license(desktop, 60)
+    monkeypatch.setattr(veloce_desktop, "find_tool",
+                        lambda *_: Path("/opt/veloce/bin/qsearch"))
+    monkeypatch.setattr(desktop, "_load_cached_result", lambda: None)
+    starts = []
+    monkeypatch.setattr(desktop, "start_discovery", starts.append)
+    return starts
+
+
+def test_the_default_schedule_is_daily(desktop):
+    assert desktop.scan_schedule() == {
+        "enabled": True, "every": 24, "unit": "hours", "interval_seconds": 86400}
+    # A stored value that is not a valid schedule falls back to the default.
+    veloce_desktop._write_private_json(desktop._settings_path(), {
+        "scan_schedule": {"enabled": "yes", "every": 0, "unit": "years"}})
+    assert desktop.scan_schedule()["interval_seconds"] == 86400
+
+
+def test_the_client_sets_how_often_scans_run(desktop, scheduled):
+    view = desktop.set_scan_schedule(True, 2, "weeks")
+    assert view["interval_seconds"] == 14 * 86400
+    stored = json.loads(desktop._settings_path().read_text())
+    assert stored["scan_schedule"] == {"enabled": True, "every": 2, "unit": "weeks"}
+    assert desktop.scan_schedule()["every"] == 2
+    # The schedule survives a change of the watched folders, and the reverse.
+    stored["watch_folders"] = ["/srv/project"]
+    veloce_desktop._write_private_json(desktop._settings_path(), stored)
+    desktop.set_scan_schedule(True, 30, "minutes")
+    assert desktop.watch_folders() == ["/srv/project"]
+    assert desktop.scan_schedule()["interval_seconds"] == 1800
+
+    for enabled, every, unit, message in (
+            ("on", 1, "hours", "true or false"),
+            (True, 0, "hours", "whole number"),
+            (True, 1.5, "hours", "whole number"),
+            (True, True, "hours", "whole number"),
+            (True, 1, "months", "minutes, hours, days, or weeks"),
+            (True, 14, "minutes", "between 15 minutes and 366 days"),
+            (True, 53, "weeks", "between 15 minutes and 366 days")):
+        with pytest.raises(ValueError, match=message):
+            desktop.set_scan_schedule(enabled, every, unit)
+    assert desktop.scan_schedule()["interval_seconds"] == 1800
+
+
+def test_a_scan_runs_only_when_the_schedule_says_it_is_due(desktop, scheduled):
+    now = veloce_desktop.time.time()
+    desktop.set_scan_schedule(True, 6, "hours")
+    scheduled.clear()
+
+    desktop.maybe_auto_discover()                 # no report yet
+    assert scheduled == ["first"]
+    desktop.discovery["completed_at"] = now - 5 * 3600
+    desktop.maybe_auto_discover()                 # five of six hours passed
+    assert scheduled == ["first"]
+    assert desktop.qsearch_overview()["schedule"]["next_due_unix"] == \
+        int(now - 5 * 3600 + 6 * 3600)
+    desktop.discovery["completed_at"] = now - 6 * 3600 - 1
+    desktop.maybe_auto_discover()                 # due
+    assert scheduled == ["first", "schedule"]
+
+    # A shorter interval makes the scan due as soon as it is saved.
+    desktop.discovery["completed_at"] = now - 3600
+    desktop.maybe_auto_discover()
+    assert len(scheduled) == 2
+    desktop.set_scan_schedule(True, 30, "minutes")
+    assert scheduled[-1] == "schedule" and len(scheduled) == 3
+
+
+def test_automatic_scans_can_be_turned_off(desktop, scheduled):
+    desktop.set_scan_schedule(False, 1, "hours")
+    desktop.discovery["completed_at"] = veloce_desktop.time.time() - 30 * 86400
+    scheduled.clear()
+    desktop.maybe_auto_discover()
+    assert scheduled == []
+    assert desktop.qsearch_overview()["schedule"]["next_due_unix"] == 0
+    # Actions of the client still scan: a new folder, a new key.
+    desktop.maybe_auto_discover("folders")
+    desktop.maybe_auto_discover("activation")
+    assert scheduled == ["folders", "activation"]
+
+
+def test_no_scheduled_scan_without_an_active_key(desktop, monkeypatch):
+    monkeypatch.setattr(veloce_desktop, "find_tool",
+                        lambda *_: Path("/opt/veloce/bin/qsearch"))
+    monkeypatch.setattr(desktop, "start_discovery",
+                        lambda *_: pytest.fail("a scan started without a key"))
+    desktop.maybe_auto_discover()
+    desktop.maybe_auto_discover("folders")
+
+
+def test_the_scheduler_runs_without_the_page(desktop, scheduled, monkeypatch):
+    """Scans follow the schedule while the process runs; no page request is
+    needed. Stopping the application stops the scheduler."""
+    monkeypatch.setattr(veloce_desktop, "SCHEDULER_TICK_SECONDS", 0.01)
+    monkeypatch.setattr(desktop, "_refresh_license_async", lambda: None)
+    desktop.discovery["completed_at"] = veloce_desktop.time.time() - 2 * 86400
+    desktop.start_scheduler()
+    desktop.start_scheduler()                     # one scheduler, not two
+    deadline = veloce_desktop.time.time() + 5
+    while not scheduled and veloce_desktop.time.time() < deadline:
+        veloce_desktop.time.sleep(0.01)
+    assert scheduled and scheduled[0] == "schedule"
+    worker = desktop._scheduler
+    desktop.request_shutdown()
+    worker.join(5)
+    assert not worker.is_alive()
+
+
+def test_the_schedule_endpoint_validates_and_stores(desktop, scheduled):
+    import http.client
+    import threading
+    server = veloce_desktop.ThreadingHTTPServer(
+        ("127.0.0.1", 0), veloce_desktop.DesktopHandler)
+    setattr(server, "service", desktop)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        def post(body):
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", server.server_address[1], timeout=10)
+            connection.request(
+                "POST", "/api/qsearch/schedule", json.dumps(body),
+                {"Content-Type": "application/json",
+                 "X-Veloce-Token": "token"})
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+
+        status, view = post({"enabled": True, "every": 3, "unit": "days"})
+        assert status == 200 and view["interval_seconds"] == 3 * 86400
+        status, error = post({"enabled": True, "every": 5, "unit": "minutes"})
+        assert status != 200 and "15 minutes" in error["error"]
+        assert desktop.scan_schedule()["every"] == 3
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_discovery_never_replaces_a_directory_it_did_not_write(desktop):

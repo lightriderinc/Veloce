@@ -2,12 +2,16 @@
 // certificate collectors with Lightrider-owned normalization,
 // classification, CBOM generation, risk prioritization and reporting.
 // Fully offline; runs outside the FIPS boundary; std-only build.
+mod cbom;
 mod evaluation;
+mod hostinfo;
+mod inventory;
 mod json;
 mod patterns;
 mod sha256;
 mod system;
 mod workbook;
+mod x509;
 
 use json::J;
 use patterns::{PATTERNS, SOURCE_EXTS};
@@ -16,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const VERSION: &str = "1.3.0";
+const VERSION: &str = "1.4.0";
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 // Bytes read from a file of unknown type to decide whether it is PEM text.
 const SNIFF_BYTES: usize = 8192;
@@ -62,7 +66,7 @@ struct Stats {
     skipped_irrelevant: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Finding {
     pub asset: String, // file path, library, or process
     pub algorithm: String,
@@ -75,6 +79,8 @@ pub struct Finding {
     pub confidence: String,
     pub last_observed: u64,
     pub collector: String, // host | source (spec 4.8 automatic mode)
+    pub key_bits: u32,     // observed key length; 0 when not observed
+    pub cert: Option<x509::CertInfo>, // parsed fields of an X.509 certificate
 }
 
 fn banner(quiet: bool) {
@@ -87,10 +93,10 @@ fn banner(quiet: bool) {
 fn usage() -> ! {
     eprintln!(
         "usage: qsearch scan <path> [--out DIR] \
-         [--merge-agent-cbom FILE] [--quiet]\n       \
-         qsearch system [--out DIR] [--quiet]\n       \
+         [--merge-agent-cbom FILE] [--inventory-profile FILE] [--quiet]\n       \
+         qsearch system [--out DIR] [--inventory-profile FILE] [--quiet]\n       \
          qsearch auto [--root DIR]... [--no-system] [--out DIR] \
-         [--merge-agent-cbom FILE] [--quiet]"
+         [--merge-agent-cbom FILE] [--inventory-profile FILE] [--quiet]"
     );
     std::process::exit(2);
 }
@@ -101,6 +107,7 @@ fn main() {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut out_dir = PathBuf::from("qsearch-out");
     let mut merge_cbom: Option<PathBuf> = None;
+    let mut profile_path: Option<PathBuf> = None;
     let mut quiet = false;
     let mut with_system = true;
     let mut mode = "scan";
@@ -116,7 +123,15 @@ fn main() {
     }
     while i < args.len() {
         match args[i].as_str() {
-            "--out" | "--merge-agent-cbom" | "--root" if i + 1 >= args.len() => usage(),
+            "--out" | "--merge-agent-cbom" | "--root" | "--inventory-profile"
+                if i + 1 >= args.len() =>
+            {
+                usage()
+            }
+            "--inventory-profile" => {
+                i += 1;
+                profile_path = Some(PathBuf::from(&args[i]));
+            }
             "--out" => {
                 i += 1;
                 out_dir = PathBuf::from(&args[i]);
@@ -188,9 +203,11 @@ fn main() {
 
     write_json(&out_dir, &findings, files_scanned, &scope, mode, &agent_records);
     write_csv(&out_dir, &findings);
-    write_cyclonedx(&out_dir, &findings);
-    write_m2302(&out_dir, &findings, &scope);
+    let host = hostinfo::collect();
     let eval = evaluation::evaluate(&findings);
+    cbom::write(&out_dir, &findings, &eval, &host, &scope, mode, VERSION, now());
+    let profile = inventory::Profile::load(profile_path.as_deref());
+    inventory::write(&out_dir, &findings, &host, &profile, &scope, mode, VERSION, now());
     evaluation::write(&out_dir, &eval, &scope, mode, VERSION, now());
     write_summary(&out_dir, &findings, files_scanned, &scope, &eval);
     workbook::write_discovery_findings(&out_dir, &findings, VERSION, started_epoch);
@@ -369,7 +386,8 @@ fn write_run_log(
     log.push_str(&format!("agent_records_merged: {}\n", merged));
     log.push_str(
         "outputs: findings.json findings.csv cbom.cdx.json \
-                  m2302-inventory.json evaluation.json executive-summary.txt \
+                  m2302-inventory.json m2302-inventory.csv evaluation.json \
+                  executive-summary.txt \
                   workbook-discovery-findings.csv workbook-scanning-log.csv\n",
     );
     log.push_str(
@@ -509,6 +527,7 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
                     confidence: "medium".to_string(),
                     last_observed: observed,
                     collector: "source".to_string(),
+                    ..Default::default()
                 });
             }
         }
@@ -571,9 +590,43 @@ fn scan_pem_certs(path: &Path, text: &str, findings: &mut Vec<Finding>) {
         };
         let body = &after[..end];
         if let Some(der) = b64_decode(body) {
-            let mut sha = sha256::Sha256::new();
-            sha.update(&der);
-            let fp = sha256::hex(&sha.finalize());
+            findings.push(certificate_finding(
+                &der,
+                path.display().to_string(),
+                format!("PEM certificate in {}", path.display()),
+                observed,
+                "source",
+            ));
+        }
+        rest = &after[end..];
+    }
+}
+
+// One finding for one DER certificate. The public key algorithm, its length
+// and the validity come from the certificate structure; a certificate the
+// reader cannot follow falls back to the OID search.
+pub fn certificate_finding(
+    der: &[u8],
+    asset: String,
+    detail: String,
+    observed: u64,
+    collector: &str,
+) -> Finding {
+    let mut sha = sha256::Sha256::new();
+    sha.update(der);
+    let fp = sha256::hex(&sha.finalize());
+    let cert = x509::parse(der).filter(|c| !c.key_algorithm.is_empty());
+    let (alg, class) = match &cert {
+        Some(c) => {
+            let pqc = ["ML-DSA", "ML-KEM", "SLH-DSA"]
+                .iter()
+                .any(|p| c.key_algorithm.starts_with(p));
+            (
+                c.key_algorithm.clone(),
+                if pqc { "pqc-ready" } else { "quantum-vulnerable" },
+            )
+        }
+        None => {
             let mut algs: Vec<&str> = Vec::new();
             let mut class = "context";
             for (oid, name, c) in OIDS {
@@ -584,31 +637,44 @@ fn scan_pem_certs(path: &Path, text: &str, findings: &mut Vec<Finding>) {
                     }
                 }
             }
-            let alg = if algs.is_empty() {
-                "X.509 certificate (unrecognized key type)".to_string()
+            if algs.is_empty() {
+                ("X.509 certificate (unrecognized key type)".to_string(), class)
             } else {
-                algs.join(" + ")
-            };
-            findings.push(Finding {
-                asset: path.display().to_string(),
-                algorithm: alg,
-                service: "authentication (X.509 certificate)".to_string(),
-                classification: class.to_string(),
-                risk: if class == "quantum-vulnerable" {
-                    "medium"
-                } else {
-                    "info"
-                }
-                .to_string(),
-                evidence: format!("sha256:{}", fp),
-                detail: format!("PEM certificate in {}", path.display()),
-                provenance: "directly observed".to_string(),
-                confidence: "high".to_string(),
-                last_observed: observed,
-                collector: "source".to_string(),
-            });
+                (algs.join(" + "), class)
+            }
         }
-        rest = &after[end..];
+    };
+    let mut detail = detail;
+    if let Some(c) = &cert {
+        detail.push_str(&format!("; subject {}", c.subject));
+        if c.key_bits > 0 {
+            detail.push_str(&format!("; {}-bit key", c.key_bits));
+        }
+        if !c.not_after.is_empty() {
+            detail.push_str(&format!("; valid until {}", c.not_after));
+        }
+        if !c.signature_algorithm.is_empty() {
+            detail.push_str(&format!("; signed with {}", c.signature_algorithm));
+        }
+    }
+    Finding {
+        asset,
+        algorithm: alg,
+        service: "authentication (X.509 certificate)".to_string(),
+        classification: class.to_string(),
+        risk: match class {
+            "quantum-vulnerable" => "medium",
+            _ => "info",
+        }
+        .to_string(),
+        evidence: format!("sha256:{}", fp),
+        detail,
+        provenance: "directly observed".to_string(),
+        confidence: "high".to_string(),
+        last_observed: observed,
+        collector: collector.to_string(),
+        key_bits: cert.as_ref().map(|c| c.key_bits).unwrap_or(0),
+        cert,
     }
 }
 
@@ -627,6 +693,22 @@ fn finding_json(f: &Finding) -> J {
         "collector" => J::s(&f.collector),
         "priority" => J::s(evaluation::priority(f)),
         "target" => J::s(evaluation::target(f)),
+        "key_length_bits" => match inventory::key_bits(f) {
+            0 => J::Null,
+            bits => J::Num(bits as f64),
+        },
+        "discovery_type" => J::s(inventory::discovery_type(f)),
+        "certificate" => match &f.cert {
+            Some(c) => jobj! {
+                "subject" => J::s(&c.subject),
+                "issuer" => J::s(&c.issuer),
+                "not_before" => J::s(&c.not_before),
+                "not_after" => J::s(&c.not_after),
+                "signature_algorithm" => J::s(&c.signature_algorithm),
+                "curve" => J::s(&c.curve),
+            },
+            None => J::Null,
+        },
     }
 }
 
@@ -677,11 +759,12 @@ fn csv_escape(s: &str) -> String {
 fn write_csv(out: &Path, findings: &[Finding]) {
     let mut w = String::from(
         "asset,algorithm,cryptographic_service,classification,risk,\
-         source_of_evidence,provenance,confidence,last_observed_unix\n",
+         source_of_evidence,provenance,confidence,last_observed_unix,\
+         key_length_bits,discovery_type\n",
     );
     for f in findings {
         w.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{}\n",
             csv_escape(&f.asset),
             csv_escape(&f.algorithm),
             csv_escape(&f.service),
@@ -690,109 +773,15 @@ fn write_csv(out: &Path, findings: &[Finding]) {
             csv_escape(&f.evidence),
             f.provenance,
             f.confidence,
-            f.last_observed
+            f.last_observed,
+            match inventory::key_bits(f) {
+                0 => String::new(),
+                bits => bits.to_string(),
+            },
+            inventory::discovery_type(f)
         ));
     }
     fs::write(out.join("findings.csv"), w).expect("write findings.csv");
-}
-
-fn write_cyclonedx(out: &Path, findings: &[Finding]) {
-    // One component per evaluated asset (spec 4.8). Lightrider fields ride
-    // in the CycloneDX `properties` list; coverage limitations are BOM
-    // metadata, not components.
-    let eval = evaluation::evaluate(findings);
-    let prop = |name: &str, value: &str| jobj! { "name" => J::s(name), "value" => J::s(value) };
-    let comps: Vec<J> = eval
-        .assets
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let occurrences: Vec<J> = a
-                .locations
-                .iter()
-                .map(|l| jobj! { "location" => J::s(l) })
-                .collect();
-            let mut props = vec![
-                prop("veloce:classification", &a.classification),
-                prop("veloce:risk", &a.risk),
-                prop("veloce:priority", &a.priority),
-                prop("veloce:occurrences", &a.occurrences.to_string()),
-                prop("veloce:services", &a.services.join("; ")),
-            ];
-            if !a.target.is_empty() {
-                props.push(prop("veloce:target", &a.target));
-            }
-            let mut members = vec![
-                (
-                    "type".to_string(),
-                    J::s(match a.asset_type.as_str() {
-                        "library" => "library",
-                        "configuration" => "file",
-                        _ => "cryptographic-asset",
-                    }),
-                ),
-                ("bom-ref".to_string(), J::s(&format!("veloce-asset-{}", i + 1))),
-                ("name".to_string(), J::s(&a.name)),
-            ];
-            if a.asset_type != "library" && a.asset_type != "configuration" {
-                members.push((
-                    "cryptoProperties".to_string(),
-                    jobj! { "assetType" => J::s(&a.asset_type) },
-                ));
-            }
-            members.push(("properties".to_string(), J::Arr(props)));
-            members.push((
-                "evidence".to_string(),
-                jobj! { "occurrences" => J::Arr(occurrences) },
-            ));
-            J::Obj(members)
-        })
-        .collect();
-    let blind: Vec<J> = eval
-        .blind_spots
-        .iter()
-        .map(|b| prop("veloce:blind-spot", &format!("{}: {}", b.0, b.1)))
-        .collect();
-    let bom = jobj! {
-        "bomFormat" => J::s("CycloneDX"),
-        "specVersion" => J::s("1.6"),
-        "version" => J::Num(1.0),
-        "metadata" => jobj! {
-            "tools" => J::Arr(vec![jobj! {
-                "vendor" => J::s("Lightrider Inc"),
-                "name" => J::s("qSearch"),
-                "version" => J::s(VERSION),
-            }]),
-            "properties" => J::Arr(blind),
-        },
-        "components" => J::Arr(comps),
-    };
-    fs::write(out.join("cbom.cdx.json"), bom.pretty()).expect("write cbom.cdx.json");
-}
-
-fn write_m2302(out: &Path, findings: &[Finding], scope: &str) {
-    // OMB M-23-02 inventory fields: system, algorithm, usage, and whether
-    // the asset is quantum-vulnerable.
-    let rows: Vec<J> = findings
-        .iter()
-        .filter(|f| f.classification == "quantum-vulnerable")
-        .map(|f| {
-            jobj! {
-                "information_system" => J::s(scope),
-                "asset" => J::s(&f.asset),
-                "cryptographic_algorithm" => J::s(&f.algorithm),
-                "usage" => J::s(&f.service),
-                "quantum_vulnerable" => J::Bool(true),
-                "evidence" => J::s(&f.evidence),
-            }
-        })
-        .collect();
-    let doc = jobj! {
-        "format" => J::s("veloce-m2302-inventory/1"),
-        "generated_unix" => J::Num(now() as f64),
-        "entries" => J::Arr(rows),
-    };
-    fs::write(out.join("m2302-inventory.json"), doc.pretty()).expect("write m2302-inventory.json");
 }
 
 fn write_summary(
@@ -850,7 +839,8 @@ fn write_summary(
     }
     summary.push_str(
         "\nOutputs: findings.json (canonical), findings.csv, cbom.cdx.json \
-         (CycloneDX 1.6), m2302-inventory.json, evaluation.json, \
+         (CycloneDX 1.6), m2302-inventory.json and m2302-inventory.csv \
+         (OMB M-23-02 Section II items), evaluation.json, \
          workbook-discovery-findings.csv and workbook-scanning-log.csv \
          (Light_Rider_CBOM_Template_Updated.xlsx sheets), \
          executive-summary.txt; runtime detail in qsearch-run.log\n",

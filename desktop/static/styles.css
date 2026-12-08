@@ -343,6 +343,22 @@ td:last-child { max-width: 520px; color: var(--muted); overflow-wrap: anywhere; 
 .license-detail { flex: 1; min-width: 0; }
 .quiet-button.inline { display: inline; margin-top: 0; font-size: 13px; }
 .scope-panel { margin-top: 16px; }
+.schedule-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding-top: 14px; font-size: 14px; }
+.schedule-row label { color: var(--muted); }
+.schedule-row input, .schedule-row select {
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  outline: none;
+}
+.schedule-row input { width: 84px; }
+.schedule-row input:focus, .schedule-row select:focus { border-color: var(--lr-red); box-shadow: 0 0 0 4px var(--accent-soft); }
+.schedule-row input:disabled, .schedule-row select:disabled { opacity: .5; }
+.schedule-next { flex: 1; min-width: 180px; color: var(--muted); font-size: 13px; text-align: right; }
 .content-grid.top { align-items: start; }
 .folder-list, .note-list { list-style: none; margin: 0; padding: 0; }
 .folder-list li, .note-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }

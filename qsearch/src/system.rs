@@ -90,6 +90,7 @@ fn push(
         confidence: "high".to_string(),
         last_observed: now(),
         collector: "host".to_string(),
+        ..Default::default()
     });
 }
 
@@ -259,12 +260,28 @@ fn collect_kernel(findings: &mut Vec<Finding>) {
 }
 
 // --------------------------------------------------------------------- ssh
-// /etc/ssh has the same layout on Linux and macOS; shared collector.
+// OpenSSH keeps host keys and sshd_config in one directory: /etc/ssh on Linux
+// and macOS, %ProgramData%\ssh on Windows. Shared collector.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn ssh_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+            .join("ssh")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from("/etc/ssh")
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn collect_ssh(findings: &mut Vec<Finding>) {
-    let dir = Path::new("/etc/ssh");
-    let entries = match fs::read_dir(dir) {
+    let dir = ssh_dir();
+    let entries = match fs::read_dir(&dir) {
         Ok(e) => e,
         Err(_) => return,
     };
@@ -277,7 +294,8 @@ fn collect_ssh(findings: &mut Vec<Finding>) {
             .to_string();
         if name.ends_with(".pub") {
             if let Ok(text) = fs::read_to_string(&path) {
-                let keytype = text.split_whitespace().next().unwrap_or("");
+                let mut fields = text.split_whitespace();
+                let keytype = fields.next().unwrap_or("");
                 let (alg, class, risk) = match keytype {
                     "ssh-rsa" => ("SSH host key: RSA", "quantum-vulnerable", "high"),
                     t if t.starts_with("ecdsa-sha2") => {
@@ -287,6 +305,11 @@ fn collect_ssh(findings: &mut Vec<Finding>) {
                     "ssh-dss" => ("SSH host key: DSA", "quantum-vulnerable", "high"),
                     _ => ("SSH host key: unrecognized type", "context", "medium"),
                 };
+                let bits = fields
+                    .next()
+                    .and_then(crate::b64_decode)
+                    .map(|blob| crate::x509::ssh_key_bits(keytype, &blob))
+                    .unwrap_or(0);
                 push(
                     findings,
                     path.display().to_string(),
@@ -295,13 +318,21 @@ fn collect_ssh(findings: &mut Vec<Finding>) {
                     class,
                     risk,
                     format!("{} ({})", path.display(), keytype),
-                    "SSH daemon host key".to_string(),
+                    if bits > 0 {
+                        format!("SSH daemon host key; {}-bit key", bits)
+                    } else {
+                        "SSH daemon host key".to_string()
+                    },
                 );
+                if let Some(last) = findings.last_mut() {
+                    last.key_bits = bits;
+                }
             }
         }
     }
     // sshd_config algorithm lines, when readable.
-    if let Ok(text) = fs::read_to_string("/etc/ssh/sshd_config") {
+    let config = dir.join("sshd_config");
+    if let Ok(text) = fs::read_to_string(&config) {
         for (i, line) in text.lines().enumerate() {
             let t = line.trim();
             if t.starts_with("KexAlgorithms")
@@ -311,16 +342,73 @@ fn collect_ssh(findings: &mut Vec<Finding>) {
             {
                 push(
                     findings,
-                    "/etc/ssh/sshd_config".to_string(),
+                    config.display().to_string(),
                     format!("sshd policy: {}", t.chars().take(120).collect::<String>()),
                     "encrypted connection (SSH)",
                     "context",
                     "medium",
-                    format!("/etc/ssh/sshd_config:{}", i + 1),
+                    format!("{}:{}", config.display(), i + 1),
                     "explicit SSH algorithm policy".to_string(),
                 );
             }
         }
+    }
+}
+
+// Public key algorithms and key lengths of a set of certificates, as one
+// line for the detail of a certificate store finding.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[derive(Default)]
+struct KeyTally(
+    std::collections::BTreeMap<String, u32>,
+    std::collections::BTreeSet<Vec<u8>>, // certificates already counted
+);
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+impl KeyTally {
+    fn add(&mut self, der: &[u8]) {
+        // A store lists one certificate under several names.
+        if !self.1.insert(der.to_vec()) {
+            return;
+        }
+        let label = match crate::x509::parse(der) {
+            Some(c) if !c.key_algorithm.is_empty() => {
+                let alg = if c.key_algorithm.starts_with("EC ") { "EC" } else { c.key_algorithm.as_str() };
+                if !c.curve.is_empty() {
+                    format!("{} {}", alg, c.curve)
+                } else if c.key_bits > 0 {
+                    format!("{}-{}", alg, c.key_bits)
+                } else {
+                    alg.to_string()
+                }
+            }
+            _ => "unrecognized".to_string(),
+        };
+        *self.0.entry(label).or_default() += 1;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn add_pem(&mut self, text: &str) {
+        let mut rest = text;
+        while let Some(start) = rest.find("-----BEGIN CERTIFICATE-----") {
+            let after = &rest[start + 27..];
+            let end = match after.find("-----END CERTIFICATE-----") {
+                Some(e) => e,
+                None => break,
+            };
+            if let Some(der) = crate::b64_decode(&after[..end]) {
+                self.add(&der);
+            }
+            rest = &after[end..];
+        }
+    }
+
+    fn summary(&self) -> String {
+        if self.0.is_empty() {
+            return String::new();
+        }
+        let parts: Vec<String> = self.0.iter().map(|(k, n)| format!("{} x{}", k, n)).collect();
+        format!("{} distinct certificates, public keys: {}", self.1.len(), parts.join(", "))
     }
 }
 
@@ -335,12 +423,17 @@ fn collect_cert_stores(findings: &mut Vec<Finding>) {
             Err(_) => continue,
         };
         let mut count = 0u32;
+        let mut tally = KeyTally::default();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_file() || fs::metadata(&path).map(|m| m.is_file()).unwrap_or(false) {
                 if let Ok(text) = fs::read_to_string(&path) {
                     if text.contains("-----BEGIN CERTIFICATE-----") {
                         count += 1;
+                        // A bundle file repeats the single-certificate files.
+                        if text.matches("-----BEGIN CERTIFICATE-----").count() == 1 {
+                            tally.add_pem(&text);
+                        }
                     }
                 }
             }
@@ -354,10 +447,10 @@ fn collect_cert_stores(findings: &mut Vec<Finding>) {
                 "context",
                 "info",
                 store.to_string(),
-                "system trust store; individual certificates are \
-                 predominantly RSA/ECDSA (quantum-vulnerable signatures); \
-                 scan with `qsearch scan` for per-certificate fingerprints"
-                    .to_string(),
+                format!(
+                    "system trust store (trust anchors issued by third parties); {}",
+                    tally.summary()
+                ),
             );
         }
     }
@@ -564,31 +657,138 @@ fn collect_windows_policy(findings: &mut Vec<Finding>) {
     }
 }
 
+// A certificate as Windows stores it (registry value `Blob`, or one file per
+// certificate under AppData): records of [property id u32][reserved u32]
+// [length u32][data], little endian. Property 32 holds the DER certificate.
+#[cfg(any(target_os = "windows", test))]
+pub fn cert_from_store_blob(blob: &[u8]) -> Option<&[u8]> {
+    let mut rest = blob;
+    while rest.len() >= 12 {
+        let id = u32::from_le_bytes(rest[0..4].try_into().ok()?);
+        let len = u32::from_le_bytes(rest[8..12].try_into().ok()?) as usize;
+        let end = 12usize.checked_add(len)?;
+        let data = rest.get(12..end)?;
+        if id == 32 {
+            return Some(data);
+        }
+        rest = &rest[end..];
+    }
+    None
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    let t = text.trim();
+    if t.is_empty() || t.len() % 2 != 0 {
+        return None;
+    }
+    (0..t.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(t.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+// (thumbprint, DER certificate) for every `Blob` value in the output of
+// `reg query <store>\Certificates /s`. The value layout does not depend on
+// the display language of Windows.
+#[cfg(any(target_os = "windows", test))]
+pub fn certs_from_reg_query(output: &str) -> Vec<(String, Vec<u8>)> {
+    let mut certs = Vec::new();
+    let mut thumbprint = String::new();
+    for line in output.lines() {
+        if line.starts_with("HKEY_") {
+            thumbprint = line.rsplit('\\').next().unwrap_or("").trim().to_string();
+        } else if let Some(hex) = line.split("REG_BINARY").nth(1) {
+            if let Some(der) = hex_decode(hex)
+                .as_deref()
+                .and_then(cert_from_store_blob)
+                .map(|d| d.to_vec())
+            {
+                certs.push((thumbprint.clone(), der));
+            }
+        }
+    }
+    certs
+}
+
+#[cfg(target_os = "windows")]
+fn registry_store(key: &str) -> Vec<(String, Vec<u8>)> {
+    Command::new("reg.exe")
+        .args(["query", key, "/s"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| certs_from_reg_query(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
+// Trust anchors: one finding with the count and the key types. They are
+// issued by third parties, so they are context, not migration work.
 #[cfg(target_os = "windows")]
 fn collect_windows_cert_store(findings: &mut Vec<Finding>) {
-    if let Ok(output) = Command::new("certutil.exe")
-        .args(["-store", "Root"])
-        .output()
-    {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            let count = text
-                .lines()
-                .filter(|line| {
-                    line.contains("Cert Hash(sha1)") || line.contains("Cert Hash(sha256)")
-                })
-                .count();
-            push(
-                findings,
-                "Windows LocalMachine Root certificate store".to_string(),
-                format!("OS certificate store: {} observed certificates", count),
-                "authentication (trust anchors)",
-                "context",
-                "info",
-                "certutil -store Root".to_string(),
-                "Windows trust store; scan exported PEM files for per-certificate ".to_string()
-                    + "algorithm findings",
-            );
+    let mut tally = KeyTally::default();
+    let mut count = 0usize;
+    for store in ["ROOT", "AuthRoot"] {
+        let key = format!(r"HKLM\SOFTWARE\Microsoft\SystemCertificates\{}\Certificates", store);
+        for (_, der) in registry_store(&key) {
+            tally.add(&der);
+            count += 1;
+        }
+    }
+    if count > 0 {
+        push(
+            findings,
+            "Windows LocalMachine Root certificate store".to_string(),
+            format!("OS certificate store: {} observed certificates", count),
+            "authentication (trust anchors)",
+            "context",
+            "info",
+            r"HKLM\SOFTWARE\Microsoft\SystemCertificates (ROOT, AuthRoot)".to_string(),
+            format!(
+                "Windows trust store (trust anchors issued by third parties); {}",
+                tally.summary()
+            ),
+        );
+    }
+}
+
+// Certificates that identify this computer or this user (the Personal
+// stores): one finding each, with the key algorithm and its length.
+#[cfg(target_os = "windows")]
+fn collect_windows_identity_certs(findings: &mut Vec<Finding>) {
+    let mut seen: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
+    let mut add = |findings: &mut Vec<Finding>, store: &str, id: &str, der: Vec<u8>| {
+        if !seen.insert(der.clone()) {
+            return;
+        }
+        findings.push(crate::certificate_finding(
+            &der,
+            format!(r"Windows certificate store {} ({})", store, id),
+            format!("certificate in the Windows {} store", store),
+            now(),
+            "host",
+        ));
+    };
+    for (store, key) in [
+        (r"LocalMachine\My", r"HKLM\SOFTWARE\Microsoft\SystemCertificates\MY\Certificates"),
+        (r"CurrentUser\My", r"HKCU\Software\Microsoft\SystemCertificates\My\Certificates"),
+    ] {
+        for (id, der) in registry_store(key) {
+            add(findings, store, &id, der);
+        }
+    }
+    // The user's Personal store keeps one file per certificate.
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(appdata).join(r"Microsoft\SystemCertificates\My\Certificates");
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if let Ok(blob) = fs::read(entry.path()) {
+                    if let Some(der) = cert_from_store_blob(&blob) {
+                        let id = entry.file_name().to_string_lossy().to_string();
+                        add(findings, r"CurrentUser\My", &id, der.to_vec());
+                    }
+                }
+            }
         }
     }
 }
@@ -598,6 +798,8 @@ pub fn collect(findings: &mut Vec<Finding>) {
     collect_windows_libraries(findings);
     collect_windows_policy(findings);
     collect_windows_cert_store(findings);
+    collect_windows_identity_certs(findings);
+    collect_ssh(findings);
     if findings.is_empty() {
         push(
             findings,
@@ -816,4 +1018,34 @@ pub fn collect(findings: &mut Vec<Finding>) {
         "portable source scanner remains available".to_string(),
         "Use qsearch scan <path> for source and certificate discovery".to_string(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_store_blob_yields_the_certificate_property() {
+        let mut blob: Vec<u8> = Vec::new();
+        for (id, data) in [(3u32, vec![0xaa; 20]), (32u32, vec![0x30, 0x03, 1, 2, 3]), (4u32, vec![9])] {
+            blob.extend(id.to_le_bytes());
+            blob.extend(1u32.to_le_bytes());
+            blob.extend((data.len() as u32).to_le_bytes());
+            blob.extend(data);
+        }
+        assert_eq!(cert_from_store_blob(&blob), Some(&[0x30u8, 0x03, 1, 2, 3][..]));
+        assert_eq!(cert_from_store_blob(&blob[..10]), None);
+        assert_eq!(cert_from_store_blob(&[]), None);
+
+        let hex: String = blob.iter().map(|b| format!("{:02X}", b)).collect();
+        let output = format!(
+            "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\SystemCertificates\\MY\\Certificates\\ABCDEF01\r\n    Blob    REG_BINARY    {}\r\n\r\n",
+            hex
+        );
+        let certs = certs_from_reg_query(&output);
+        assert_eq!(certs.len(), 1);
+        assert_eq!(certs[0].0, "ABCDEF01");
+        assert_eq!(certs[0].1, vec![0x30, 0x03, 1, 2, 3]);
+        assert!(certs_from_reg_query("    Blob    REG_BINARY    0G\r\n").is_empty());
+    }
 }

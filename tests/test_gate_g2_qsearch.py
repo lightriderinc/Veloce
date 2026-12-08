@@ -51,12 +51,13 @@ def test_output_formats(scan):
     bom = json.load(open(scan / "cbom.cdx.json"))
     assert bom["bomFormat"] == "CycloneDX"
     assert bom["specVersion"] == "1.6"
-    assert any(c["cryptoProperties"]["assetType"] == "algorithm"
+    assert any(c.get("cryptoProperties", {}).get("assetType") == "algorithm"
                for c in bom["components"])
 
     inv = json.load(open(scan / "m2302-inventory.json"))
     assert all(e["quantum_vulnerable"] for e in inv["entries"])
     assert inv["entries"], "expected quantum-vulnerable inventory entries"
+    assert (scan / "m2302-inventory.csv").exists()
 
     summary = open(scan / "executive-summary.txt").read()
     assert "Quantum-vulnerable findings" in summary
@@ -102,26 +103,6 @@ def test_evaluation_assigns_priority_and_replacement(scan):
     assert 0 < ev["readiness_percent"] < 100
 
 
-def test_cyclonedx_components_match_the_evaluation(scan):
-    bom = json.load(open(scan / "cbom.cdx.json"))
-    ev = json.load(open(scan / "evaluation.json"))
-    assert [c["name"] for c in bom["components"]] == [a["name"] for a in ev["assets"]]
-    refs = [c["bom-ref"] for c in bom["components"]]
-    assert len(set(refs)) == len(refs)
-    for comp, asset in zip(bom["components"], ev["assets"]):
-        props = {p["name"]: p["value"] for p in comp["properties"]}
-        assert props["veloce:priority"] == asset["priority"]
-        assert props["veloce:risk"] == asset["risk"]
-        assert props["veloce:occurrences"] == str(asset["occurrences"])
-        # Lightrider fields ride in `properties`; cryptoProperties holds only
-        # fields the CycloneDX 1.6 schema defines.
-        if comp["type"] == "cryptographic-asset":
-            assert set(comp["cryptoProperties"]) == {"assetType"}
-        else:
-            assert comp["type"] in ("library", "file")
-            assert "cryptoProperties" not in comp
-
-
 def test_automatic_mode_covers_host_and_folders_in_one_report(planted_tree, tmp_path):
     """Spec 4.8: `qsearch auto` is the run the desktop starts by itself."""
     if not os.path.exists(QSEARCH_BIN):
@@ -141,7 +122,9 @@ def test_automatic_mode_covers_host_and_folders_in_one_report(planted_tree, tmp_
     assert ev["counts"]["blind_spots"] == len(ev["blind_spots"])
     blind = {b["limitation"] for b in ev["blind_spots"]}
     bom = json.load(open(out / "cbom.cdx.json"))
-    assert blind.isdisjoint({c["name"] for c in bom["components"]})
+    labels = {p["value"] for c in bom["components"]
+              for p in c.get("properties", []) if p["name"] == "veloce:label"}
+    assert blind.isdisjoint(labels)
     listed = {p["value"] for p in bom["metadata"]["properties"]
               if p["name"] == "veloce:blind-spot"}
     assert len(listed) == len(ev["blind_spots"])

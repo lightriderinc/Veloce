@@ -49,9 +49,7 @@ pub fn iso_date(epoch: u64) -> String {
 }
 
 fn hostname() -> String {
-    fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "unknown-host".to_string())
+    crate::hostinfo::hostname()
 }
 
 pub fn write_discovery_findings(out: &Path, findings: &[Finding],

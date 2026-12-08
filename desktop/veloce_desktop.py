@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 MAX_REQUEST_BYTES = 64 * 1024
 # Lightrider EMS egress and its receipt verification key (GET /v1/pubkey).
 EMS_ENDPOINT = "https://ems.lightriderinc.com"
@@ -56,10 +56,16 @@ KEX_HANDLE_PATTERN = re.compile(r"vlk-[0-9a-f]{32}")
 KEX_OFFER_FIELDS = ("algorithm", "standard", "elapsed_us", "public_key_bytes",
                     "public_key_sha256", "message")
 # Automatic discovery (spec 4.8): at launch, then daily while the app runs.
-AUTO_RESCAN_SECONDS = 24 * 3600
+# Scan schedule (spec 4.8): how often automatic discovery repeats. The client
+# sets the interval; these are the default and the accepted range.
+SCHEDULE_UNITS = {"minutes": 60, "hours": 3600, "days": 86400, "weeks": 604800}
+SCHEDULE_DEFAULT = {"enabled": True, "every": 24, "unit": "hours"}
+SCHEDULE_MIN_SECONDS = 15 * 60
+SCHEDULE_MAX_SECONDS = 366 * 86400
+SCHEDULER_TICK_SECONDS = 30.0
 REPORT_FILES = (
     "findings.json", "findings.csv", "cbom.cdx.json", "evaluation.json",
-    "m2302-inventory.json", "executive-summary.txt",
+    "m2302-inventory.json", "m2302-inventory.csv", "executive-summary.txt",
     "workbook-discovery-findings.csv", "workbook-scanning-log.csv",
     "qsearch-run.log",
 )
@@ -537,8 +543,9 @@ class DesktopService:
             "completed_at": None, "error": None, "skipped_folders": []}
         self.discovery_result: Optional[Dict[str, Any]] = None
         self._cache_loaded = False
-        self._launch_scan_done = False
         self._rescan_pending = False
+        self._scheduler: Optional[threading.Thread] = None
+        self._scheduler_stop = threading.Event()
         self._license_check_running = False
         # Key exchange (spec 6.4): the pending key pair of this computer when
         # it acts as initiator. The handle stays in this process.
@@ -741,6 +748,74 @@ class DesktopService:
         self.maybe_auto_discover("folders")
         return folders
 
+    def scan_schedule(self) -> Dict[str, Any]:
+        """The stored scan schedule; anything unreadable is the default."""
+        stored = (_read_json(self._settings_path()) or {}).get("scan_schedule")
+        schedule = dict(SCHEDULE_DEFAULT)
+        if isinstance(stored, dict):
+            every, unit = stored.get("every"), stored.get("unit")
+            if (isinstance(every, int) and not isinstance(every, bool)
+                    and unit in SCHEDULE_UNITS and SCHEDULE_MIN_SECONDS
+                    <= every * SCHEDULE_UNITS[unit] <= SCHEDULE_MAX_SECONDS):
+                schedule.update({"every": every, "unit": unit})
+            if isinstance(stored.get("enabled"), bool):
+                schedule["enabled"] = stored["enabled"]
+        schedule["interval_seconds"] = (
+            schedule["every"] * SCHEDULE_UNITS[schedule["unit"]])
+        return schedule
+
+    def set_scan_schedule(self, enabled: Any, every: Any, unit: Any) -> Dict[str, Any]:
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be true or false")
+        if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+            raise ValueError("The interval must be a whole number of 1 or more")
+        if unit not in SCHEDULE_UNITS:
+            raise ValueError("The unit must be minutes, hours, days, or weeks")
+        seconds = every * SCHEDULE_UNITS[unit]
+        if not SCHEDULE_MIN_SECONDS <= seconds <= SCHEDULE_MAX_SECONDS:
+            raise ValueError("The interval must be between 15 minutes and "
+                             "366 days")
+        settings = _read_json(self._settings_path()) or {}
+        settings["scan_schedule"] = {
+            "enabled": enabled, "every": every, "unit": unit}
+        _write_private_json(self._settings_path(), settings)
+        # A shorter interval can make a scan due at once.
+        self.maybe_auto_discover()
+        return self._schedule_view()
+
+    def _schedule_view(self) -> Dict[str, Any]:
+        """The schedule with the time of the next automatic scan."""
+        schedule = self.scan_schedule()
+        with self.state_lock:
+            completed = self.discovery.get("completed_at") or 0
+        schedule["next_due_unix"] = (
+            int(completed + schedule["interval_seconds"])
+            if schedule["enabled"] and completed else 0)
+        return schedule
+
+    def start_scheduler(self) -> None:
+        """Run the scan schedule for as long as this process lives. Scans do
+        not depend on the qSearch page being open."""
+        with self.state_lock:
+            if self._scheduler is not None and self._scheduler.is_alive():
+                return
+            self._scheduler_stop.clear()
+            self._scheduler = threading.Thread(
+                target=self._scheduler_loop, daemon=True,
+                name="qsearch-scheduler")
+            self._scheduler.start()
+
+    def stop_scheduler(self) -> None:
+        self._scheduler_stop.set()
+
+    def _scheduler_loop(self) -> None:
+        while not self._scheduler_stop.wait(SCHEDULER_TICK_SECONDS):
+            try:
+                self._refresh_license_async()
+                self.maybe_auto_discover()
+            except Exception:  # background boundary; the next tick retries
+                pass
+
     def _load_cached_result(self) -> None:
         """Show the previous automatic report at launch while a new run starts."""
         with self.state_lock:
@@ -769,7 +844,6 @@ class DesktopService:
         with self.state_lock:
             if self.discovery["state"] == "running":
                 return dict(self.discovery)
-            self._launch_scan_done = True
             self.discovery = {
                 "state": "running", "trigger": trigger,
                 "started_at": time.time(), "completed_at": None,
@@ -780,24 +854,32 @@ class DesktopService:
         return snapshot
 
     def maybe_auto_discover(self, trigger: str = "") -> None:
-        """Run discovery when it is due: at launch, on activation, when the
-        watched folders change, and daily while the application runs."""
+        """Run discovery when it is due: on activation, when the watched
+        folders change, when no report exists yet, and when the scan schedule
+        says so. A scan that came due while the application was closed runs
+        at the next launch."""
         if not self.license_status()["qsearch_enabled"]:
             return
         if find_tool("qsearch", "VELOCE_QSEARCH") is None:
             return
+        self._load_cached_result()  # the previous report dates the next scan
         with self.state_lock:
             if self.discovery["state"] == "running":
                 # A folder change during a run is picked up by one more run.
                 self._rescan_pending = trigger == "folders" or self._rescan_pending
                 return
             completed = self.discovery.get("completed_at") or 0
+            schedule = self.scan_schedule()
+            now = time.time()
             if trigger in ("activation", "folders"):
                 reason = trigger
-            elif not self._launch_scan_done:
-                reason = "launch"
-            elif time.time() - completed >= AUTO_RESCAN_SECONDS:
-                reason = "interval"
+            elif not schedule["enabled"]:
+                return
+            elif not completed:
+                reason = "first"
+            elif (now - completed >= schedule["interval_seconds"]
+                  or completed > now + 60):  # the clock was set back
+                reason = "schedule"
             else:
                 return
         try:
@@ -839,6 +921,11 @@ class DesktopService:
                     command += ["--root", folder]
                 else:
                     skipped.append(folder)
+            # Manually collected OMB M-23-02 items, when the client keeps
+            # them in this file (docs/cisa-acdi-alignment.md).
+            profile = self.report_root() / "inventory-profile.json"
+            if profile.is_file():
+                command += ["--inventory-profile", str(profile)]
             agent_cbom = self._agent_cbom_file(staging)
             if agent_cbom is not None:
                 command += ["--merge-agent-cbom", str(agent_cbom)]
@@ -882,16 +969,15 @@ class DesktopService:
         license_status = self.license_status()
         enabled = license_status["qsearch_enabled"]
         if enabled:
-            self._load_cached_result()
             self.maybe_auto_discover()
         with self.state_lock:
             discovery = dict(self.discovery)
             result = self.discovery_result if enabled else None
-        completed = discovery.get("completed_at") or 0
-        discovery["next_due_unix"] = (
-            int(completed + AUTO_RESCAN_SECONDS) if completed else 0)
+        schedule = self._schedule_view()
+        discovery["next_due_unix"] = schedule["next_due_unix"]
         return {
             "license": license_status,
+            "schedule": schedule,
             "qsearch_available":
                 find_tool("qsearch", "VELOCE_QSEARCH") is not None,
             "discovery": discovery,
@@ -1289,6 +1375,7 @@ class DesktopService:
             subprocess.Popen(["xdg-open", str(output)])
 
     def request_shutdown(self) -> None:
+        self.stop_scheduler()
         self.kex_reset()
         if self.server is not None:
             threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -1420,6 +1507,9 @@ class DesktopHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/qsearch/folders":
                 self._send_json({"watch_folders": self.service.set_watch_folder(
                     str(data.get("action", "")), str(data.get("path", "")))})
+            elif parsed.path == "/api/qsearch/schedule":
+                self._send_json(self.service.set_scan_schedule(
+                    data.get("enabled"), data.get("every"), data.get("unit")))
             elif parsed.path == "/api/qsearch/open-report":
                 self.service.open_report()
                 self._send_json({"opened": True})
@@ -1507,9 +1597,11 @@ def main() -> int:
     service.server = server
     port = server.server_address[1]
     url = f"http://127.0.0.1:{port}/?token={token}"
-    # Automatic discovery starts at launch when a key is already active; the
-    # stored key is re-checked in the background when a check is due.
+    # A scan that is due starts at launch when a key is already active; the
+    # stored key is re-checked in the background when a check is due. The
+    # scheduler then keeps the scan schedule while this process runs.
     service.qsearch_overview()
+    service.start_scheduler()
     # The packaged agent starts with the application, not at the first
     # dashboard request. A discovery-only package has no agent to start.
     threading.Thread(target=service.start_agent_at_launch, daemon=True,

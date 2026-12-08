@@ -102,6 +102,23 @@ def test_cbom_exports(veloce_sdk):
     assert bom["bomFormat"] == "CycloneDX"
     names = {c["name"] for c in bom["components"]}
     assert "ML-KEM-768" in names and "ML-DSA-65" in names
+    # The export is a CycloneDX 1.6 file other CBOM tools can read.
+    from conftest import cyclonedx_schema_errors
+    assert cyclonedx_schema_errors(bom) == []
+    assert bom["specVersion"] == "1.6" and bom["serialNumber"].startswith("urn:uuid:")
+    by_ref = {c["bom-ref"]: c for c in bom["components"]}
+    assert len(by_ref) == len(bom["components"])
+    kem = by_ref["veloce-ml-kem-768"]["cryptoProperties"]
+    assert kem["oid"] == "2.16.840.1.101.3.4.4.2"
+    assert kem["algorithmProperties"]["primitive"] == "kem"
+    assert kem["algorithmProperties"]["nistQuantumSecurityLevel"] == 3
+    # PQC runs beside the FIPS boundary: no certification level is claimed.
+    assert kem["algorithmProperties"]["certificationLevel"] == ["none"]
+    module = by_ref["veloce-fips-module"]
+    assert module["type"] == "library" and len(module["hashes"][0]["content"]) == 64
+    provides = {d["ref"]: d.get("provides", []) for d in bom["dependencies"]}
+    assert provides["veloce-pqc-provider"] == ["veloce-ml-kem-768", "veloce-ml-dsa-65"]
+    assert set(provides) == set(by_ref)
 
 
 def test_diagnostic_bundle_redaction(veloce_sdk, tmp_path):

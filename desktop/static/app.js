@@ -315,16 +315,66 @@ function renderDiscovery(discovery, result, available) {
   byId("scan-progress").classList.toggle("hidden", !running);
   byId("rescan").disabled = running || !available;
   byId("open-report").disabled = !result;
-  let status = "Discovery starts when Veloce Desktop opens.";
+  let status = "The first scan starts when the API key is active.";
   if (!available) status = "qSearch is not included in this build.";
   else if (running) status = "Scanning now.";
   else if (discovery.state === "failed") status = `The last run failed: ${discovery.error}`;
-  else if (result) {
-    const next = discovery.next_due_unix ? ` Next run ${new Date(discovery.next_due_unix * 1000).toLocaleString()}.` : "";
-    status = `Last run ${formatAge(result.generated_unix) || "just now"}.${next}`;
-  }
+  else if (result) status = `Last scan ${formatAge(result.generated_unix) || "just now"}.`;
   if ((discovery.skipped_folders || []).length) status += ` Not found: ${discovery.skipped_folders.join(", ")}.`;
   setText("discovery-status", status);
+}
+
+// Scan schedule: the client sets how often discovery repeats. Fields the
+// client is editing are not overwritten by the periodic refresh.
+let scheduleDirty = false;
+let savedSchedule = null;
+
+function renderSchedule(schedule) {
+  if (!schedule) return;
+  savedSchedule = schedule;
+  const fields = [byId("schedule-every"), byId("schedule-unit")];
+  byId("schedule-enabled").checked = schedule.enabled === true;
+  if (!scheduleDirty) {
+    fields[0].value = schedule.every;
+    fields[1].value = schedule.unit;
+  }
+  fields.forEach((field) => { field.disabled = !schedule.enabled; });
+  byId("schedule-save").disabled = !schedule.enabled || !scheduleDirty;
+  let next = "Automatic scans are off. Use Scan now.";
+  if (schedule.enabled) {
+    const due = schedule.next_due_unix * 1000;
+    next = !due ? "" : (due <= Date.now() ? "Next scan: now" : `Next scan: ${new Date(due).toLocaleString()}`);
+  }
+  setText("schedule-next", next);
+}
+
+async function postSchedule(enabled, every, unit, message) {
+  try {
+    const schedule = await api("/api/qsearch/schedule", {method: "POST", body: JSON.stringify({enabled, every, unit})});
+    scheduleDirty = false;
+    renderSchedule(schedule);
+    showToast(message, "success");
+  } catch (error) {
+    renderSchedule(savedSchedule);
+    showToast(error.message);
+  }
+  await refreshOverview();
+}
+
+// The switch keeps the stored interval; only Save changes it.
+async function toggleSchedule() {
+  if (!savedSchedule) return;
+  const enabled = byId("schedule-enabled").checked;
+  scheduleDirty = false;
+  await postSchedule(enabled, savedSchedule.every, savedSchedule.unit,
+    enabled ? "Automatic scans on." : "Automatic scans off.");
+}
+
+async function saveSchedule() {
+  const every = Number(byId("schedule-every").value);
+  const unit = byId("schedule-unit").value;
+  if (!Number.isInteger(every) || every < 1) { showToast("Enter a whole number of 1 or more."); return; }
+  await postSchedule(true, every, unit, `Scans run every ${every} ${every === 1 ? unit.slice(0, -1) : unit}.`);
 }
 
 function renderReport(result) {
@@ -348,7 +398,7 @@ function renderReport(result) {
   setText("pqc-count", counts.pqc_ready || 0);
 
   const cbom = result.cbom || {};
-  setText("cbom-note", `${cbom.components || 0} assets · ${cbom.format || "CycloneDX"} ${cbom.spec_version || ""}`.trim());
+  setText("cbom-note", `${counts.assets || 0} assets · ${cbom.format || "CycloneDX"} ${cbom.spec_version || ""}`.trim());
   const cbomBody = byId("cbom-body");
   cbomBody.replaceChildren();
   (result.assets || []).forEach((asset) => {
@@ -389,6 +439,7 @@ async function refreshOverview() {
     renderLicense(overview.license);
     if (overview.license.qsearch_enabled) {
       renderFolders(overview.watch_folders || []);
+      renderSchedule(overview.schedule);
       renderDiscovery(overview.discovery, overview.result, overview.qsearch_available);
       renderReport(overview.result);
       if (overview.discovery.state === "running") delay = 1500;
@@ -614,6 +665,13 @@ byId("check-key").addEventListener("click", () => licenseAction("/api/license/ch
 byId("remove-key").addEventListener("click", () => licenseAction("/api/license/remove", "API key removed. qSearch is locked."));
 byId("choose-folder").addEventListener("click", chooseFolder);
 byId("rescan").addEventListener("click", rescan);
+byId("schedule-enabled").addEventListener("change", toggleSchedule);
+byId("schedule-save").addEventListener("click", saveSchedule);
+["schedule-every", "schedule-unit"].forEach((id) => byId(id).addEventListener("input", () => {
+  scheduleDirty = true;
+  byId("schedule-save").disabled = false;
+}));
+byId("schedule-every").addEventListener("keydown", (event) => { if (event.key === "Enter") saveSchedule(); });
 byId("kex-role-start").addEventListener("click", () => setKexRole("start"));
 byId("kex-role-respond").addEventListener("click", () => setKexRole("respond"));
 byId("kex-create").addEventListener("click", kexCreate);

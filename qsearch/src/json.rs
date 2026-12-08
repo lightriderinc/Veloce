@@ -20,6 +20,7 @@ pub fn esc(s: &str) -> String {
 }
 
 pub enum J {
+    Null,
     Bool(bool),
     Num(f64),
     Str(String),
@@ -78,6 +79,7 @@ impl J {
 
     pub fn dump(&self) -> String {
         match self {
+            J::Null => "null".to_string(),
             J::Bool(b) => b.to_string(),
             J::Num(n) => {
                 if *n == n.trunc() && n.abs() < 9e15 {
@@ -99,6 +101,142 @@ impl J {
                     .collect();
                 format!("{{{}}}", inner.join(","))
             }
+        }
+    }
+}
+
+// Minimal JSON reader for small input files (the inventory profile).
+pub fn parse(text: &str) -> Option<J> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut pos = 0usize;
+    let value = parse_value(&chars, &mut pos, 0)?;
+    skip_ws(&chars, &mut pos);
+    if pos == chars.len() {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn skip_ws(c: &[char], pos: &mut usize) {
+    while *pos < c.len() && c[*pos].is_whitespace() {
+        *pos += 1;
+    }
+}
+
+fn parse_string(c: &[char], pos: &mut usize) -> Option<String> {
+    if c.get(*pos) != Some(&'"') {
+        return None;
+    }
+    *pos += 1;
+    let mut out = String::new();
+    loop {
+        let ch = *c.get(*pos)?;
+        *pos += 1;
+        match ch {
+            '"' => return Some(out),
+            '\\' => {
+                let esc = *c.get(*pos)?;
+                *pos += 1;
+                match esc {
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'b' => out.push('\u{8}'),
+                    'f' => out.push('\u{c}'),
+                    'u' => {
+                        let hex: String = c.get(*pos..*pos + 4)?.iter().collect();
+                        *pos += 4;
+                        out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?).unwrap_or('\u{fffd}'));
+                    }
+                    other => out.push(other),
+                }
+            }
+            other => out.push(other),
+        }
+    }
+}
+
+fn parse_value(c: &[char], pos: &mut usize, depth: usize) -> Option<J> {
+    if depth > 32 {
+        return None;
+    }
+    skip_ws(c, pos);
+    match *c.get(*pos)? {
+        '"' => parse_string(c, pos).map(J::Str),
+        '{' => {
+            *pos += 1;
+            let mut members = Vec::new();
+            loop {
+                skip_ws(c, pos);
+                if c.get(*pos) == Some(&'}') {
+                    *pos += 1;
+                    return Some(J::Obj(members));
+                }
+                if !members.is_empty() {
+                    if c.get(*pos) != Some(&',') {
+                        return None;
+                    }
+                    *pos += 1;
+                    skip_ws(c, pos);
+                }
+                let key = parse_string(c, pos)?;
+                skip_ws(c, pos);
+                if c.get(*pos) != Some(&':') {
+                    return None;
+                }
+                *pos += 1;
+                members.push((key, parse_value(c, pos, depth + 1)?));
+            }
+        }
+        '[' => {
+            *pos += 1;
+            let mut items = Vec::new();
+            loop {
+                skip_ws(c, pos);
+                if c.get(*pos) == Some(&']') {
+                    *pos += 1;
+                    return Some(J::Arr(items));
+                }
+                if !items.is_empty() {
+                    if c.get(*pos) != Some(&',') {
+                        return None;
+                    }
+                    *pos += 1;
+                }
+                items.push(parse_value(c, pos, depth + 1)?);
+            }
+        }
+        _ => {
+            let start = *pos;
+            while *pos < c.len() && !matches!(c[*pos], ',' | '}' | ']') && !c[*pos].is_whitespace() {
+                *pos += 1;
+            }
+            let word: String = c[start..*pos].iter().collect();
+            match word.as_str() {
+                "true" => Some(J::Bool(true)),
+                "false" => Some(J::Bool(false)),
+                "null" => Some(J::Null),
+                number => number.parse::<f64>().ok().map(J::Num),
+            }
+        }
+    }
+}
+
+impl J {
+    // String member of an object; numbers and booleans are rendered as text.
+    pub fn text(&self, key: &str) -> String {
+        match self {
+            J::Obj(members) => members
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| match v {
+                    J::Str(s) => s.trim().to_string(),
+                    J::Num(_) | J::Bool(_) => v.dump(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default(),
+            _ => String::new(),
         }
     }
 }

@@ -52,10 +52,16 @@ EMS.
 
 - **qSearch**: enter your Lightrider API key and click `Activate`. This is
   the only step that needs an internet connection. Discovery of this computer
-  then starts by itself and repeats at every launch; use `Add folder` to
-  include project folders. The page shows the cryptographic assets, their
-  migration priority, and the recommended replacement. `Open report folder`
-  shows the reports under `Documents/Veloce Reports/automatic`.
+  then starts by itself; use `Add folder` to include project folders. The
+  page shows the cryptographic assets, their migration priority, and the
+  recommended replacement. `Open report folder` shows the reports under
+  `Documents/Veloce Reports/automatic`.
+- **Scan schedule** (on the qSearch page): set how often the scan repeats,
+  from 15 minutes to 366 days; the default is every 24 hours. The line shows
+  the time of the next scan. Scans run while Veloce is running, with the
+  window open or closed, until `Quit Veloce`. A scan that came due while
+  Veloce was closed runs at the next start. Turn the switch off to scan only
+  with `Scan now`.
 - **Key exchange**: this computer is one party of an ML-KEM-768 key
   exchange with a second computer that also runs Veloce Desktop. Choose
   **Start** on one and **Respond** on the other, move the two text messages

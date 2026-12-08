@@ -21,7 +21,10 @@ DLL/so name + SHA-256, EMS enabled/disabled, cloud-entropy mix-in state,
 installation and last-verified timestamps.
 
 Sources: `qsearch-out/findings.json` (canonical), `cbom.cdx.json`
-(CycloneDX 1.6), `m2302-inventory.json`, and the agent export
+(CycloneDX 1.6; component model and consumer notes in
+`docs/cbom-interoperability.md`), `m2302-inventory.json` and
+`m2302-inventory.csv` (OMB M-23-02 Section II items; mapping in
+`docs/cisa-acdi-alignment.md`), and the agent export
 (`export_cbom(format="records"|"cyclonedx")`). Merge the agent self-report
 into a scan with `qsearch scan <root> --merge-agent-cbom <agent-export.json>`.
 

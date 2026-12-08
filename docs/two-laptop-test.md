@@ -50,7 +50,7 @@ exchange page reads `Not available`.
 Set the version once in every terminal used below:
 
 ```bash
-export VELOCE_VERSION="1.3.0"
+export VELOCE_VERSION="1.4.0"
 ```
 
 ## 2. Laptop A (macOS): build and start
@@ -84,7 +84,7 @@ Expected last lines:
 
 ```text
 build_macos: smoke gate passed (module, PQC, agent boot, self-test)
-build_macos: runtime bundle: build/dist/veloce-1.3.0-macos-arm64.tar.gz
+build_macos: runtime bundle: build/dist/veloce-1.4.0-macos-arm64.tar.gz
 build_macos: OK
 ```
 
@@ -146,7 +146,7 @@ source is the operating system DRBG.
 Replace `<windows-user>` with the Windows account name.
 
 ```bash
-export VELOCE_VERSION="1.3.0"
+export VELOCE_VERSION="1.4.0"
 mkdir -p ~/veloce && cd ~/veloce
 cp "/mnt/c/Users/<windows-user>/Downloads/veloce-${VELOCE_VERSION}-linux-x86_64.tar.gz" .
 cp "/mnt/c/Users/<windows-user>/Downloads/SHA256SUMS" .

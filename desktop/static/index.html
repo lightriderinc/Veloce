@@ -126,6 +126,28 @@
             <ul id="watch-folders" class="folder-list"></ul>
           </article>
 
+          <article class="panel scope-panel">
+            <div class="panel-heading">
+              <h3>Scan schedule</h3>
+              <label class="switch">
+                <input type="checkbox" id="schedule-enabled" aria-label="Automatic scans">
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="schedule-row">
+              <label for="schedule-every">Scan every</label>
+              <input id="schedule-every" type="number" min="1" max="999" step="1" inputmode="numeric">
+              <select id="schedule-unit" aria-label="Interval unit">
+                <option value="minutes">minutes</option>
+                <option value="hours">hours</option>
+                <option value="days">days</option>
+                <option value="weeks">weeks</option>
+              </select>
+              <button id="schedule-save" class="secondary-button">Save</button>
+              <span id="schedule-next" class="schedule-next"></span>
+            </div>
+          </article>
+
           <div id="scan-progress" class="progress-panel hidden" aria-live="polite">
             <div class="spinner" aria-hidden="true"></div>
             <strong>qSearch is scanning</strong>

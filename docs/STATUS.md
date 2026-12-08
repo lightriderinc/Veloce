@@ -1,9 +1,46 @@
 # Veloce V1 status: pre-release
 
 Spec: plan/veloce-engineering-guide.pdf (v0.10, 2026-11-30).
-Date: 2026-11-27. Version: 1.3.0 plus the unreleased changes below. Platform
-validated by this run: Linux x86-64. Gate battery: `bash scripts/run_gates.sh`,
-92 tests, all passing.
+Date: 2026-12-08. Version: 1.4.0 (not published). Platform validated by this
+run: Linux x86-64. Gate battery: `bash scripts/run_gates.sh`, 129 tests, all
+passing.
+
+## 1.4.0 (2026-12-08): scan schedule, CISA inventory items, CBOM interoperability
+
+Version constants are 1.4.0. Not published as a release.
+
+1. **Scan schedule (spec 4.8).** Veloce Desktop repeats discovery on an
+   interval the client sets (15 minutes to 366 days, default 24 hours),
+   stored as `scan_schedule` in `desktop.json`. A scheduler thread keeps the
+   schedule while the process runs; it does not depend on the page. The
+   previous behaviour (a scan at every launch, then daily) is replaced: a
+   launch scans only when the schedule says a scan is due or no report
+   exists. Checked in headless Chromium on Linux; not run on Windows.
+2. **OMB M-23-02 items per the CISA strategy (2024-08-15).**
+   `m2302-inventory.json` (format 2) and `m2302-inventory.csv` carry the
+   nine Section II items. qSearch fills items 4, 5, and 6; the other six
+   come from an optional inventory profile. Coverage of the four discovery
+   types is stated; network and database discovery are not implemented.
+   `docs/cisa-acdi-alignment.md`.
+3. **Key lengths.** `qsearch/src/x509.rs` reads certificates structurally
+   (subject, issuer, validity, key algorithm, key length, curve, signature
+   algorithm) and OpenSSH public keys. Source-code matches still carry no
+   key length unless the algorithm name fixes it.
+4. **CBOM interoperability.** `qsearch/src/cbom.rs` writes the CycloneDX 1.6
+   file; the schema files are vendored under `tests/schemas/cyclonedx/` and
+   `tests/test_gate_g2_cbom.py` validates qSearch output, and
+   `tests/test_gate_g3_ipc_ems.py` the agent export, on every run. The agent
+   export previously failed the schema (`certificationLevel` and
+   `certificateNumber` under `certificateProperties`). No upload to
+   SandboxAQ AQtive Guard or load into cbomkit has been performed;
+   `docs/cbom-interoperability.md` records what each tool documents.
+5. **Windows collectors.** Certificate stores are read from the registry
+   (`reg query`), which removes the dependence of the previous `certutil`
+   text parsing on the display language. OpenSSH host keys and the Windows
+   product and version are collected. The serialized-certificate parser has
+   a unit test; the collectors themselves run only on Windows.
+6. **Agent start at launch.** A full-runtime desktop package starts the
+   agent when the application launches (`start_agent_at_launch`).
 
 ## Unreleased (after 1.3.0): qSearch in the desktop, API key, key exchange
 
@@ -267,7 +304,7 @@ entropy is never displayed. The CLI gained `veloce mixin on|off`.
 |---|---|---|
 | G0 | FIPS module self-tests green on the reference machine | GREEN. testwolfcrypt passes; build record captures hash, flags, entropy source. |
 | G1 | Entropy pipeline + PQC KATs and failure injection | GREEN on Linux. Seed path proven: the DRBG only seeds through the Lightrider callback (verified-block counters > 0, zero health failures). PQC PCT + negative tests pass. Windows/macOS native runs still pending platform libraries. |
-| G2 | qSearch detects planted crypto, reports blind spots | GREEN. JSON/CSV/CycloneDX/M-23-02/workbook outputs verified; evaluation and automatic mode verified. |
+| G2 | qSearch detects planted crypto, reports blind spots | GREEN. JSON/CSV/CycloneDX/M-23-02/workbook outputs verified; evaluation and automatic mode verified; CBOM validated against the CycloneDX 1.6 schema; M-23-02 items 4, 5, 6 verified. |
 | G3 | TLS + EMS | PARTIAL. EMS-disabled zero-network test green; mix-in state machine and desktop/CLI controls green; desktop API key, automatic discovery, and ML-KEM-768 key exchange green. Hybrid TLS data plane still pending the full TLS library build. |
 | G4 | Security battery + packaging | PARTIAL. IPC hardening, redaction, zeroization green on Linux. Windows MSI, icon, signing path, checksums, and launcher implemented and statically tested (tests/test_windows_artifacts.py); native Windows/macOS signing and installer execution pending. |
 

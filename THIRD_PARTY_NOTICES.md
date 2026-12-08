@@ -32,3 +32,10 @@ is bundled in this release.
 qSearch and the Veloce CLI are standard-library-only Rust programs; the
 Python SDK is standard-library-only Python. No third-party packages are
 vendored.
+
+## CycloneDX JSON schema (test fixture only)
+
+`tests/schemas/cyclonedx/` holds unmodified copies of the CycloneDX 1.6 JSON
+schema files (OWASP Foundation, Apache-2.0,
+https://github.com/CycloneDX/specification). They are used by the test suite
+to validate the CBOM files and are not part of any Veloce distribution.

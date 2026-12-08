@@ -9,15 +9,17 @@ The UI provides:
 - qSearch, enabled by a Lightrider API key: enter the key once on the qSearch
   page; it is checked with the Lightrider EMS and stored for the current user;
 - automatic discovery: once the key is active, the host inventory and any
-  watched folders are scanned at launch and daily, with no button to press;
+  watched folders are scanned on the scan schedule the client sets (15
+  minutes to 366 days, default 24 hours), with no button to press; a scan
+  that came due while the application was closed runs at the next launch;
 - the CBOM view: readiness, cryptographic assets with migration priority and
   recommended replacement, blind spots when a run reports any, and a
   collapsed findings table;
 - a Key exchange page that runs one party of an ML-KEM-768 exchange with a
   second computer, with the two messages moved as text or files and a
   confirmation code on both screens (full-runtime packages only);
-- generated JSON, CSV, CycloneDX 1.6, evaluation, M-23-02, workbook, and
-  executive-summary reports under `Documents/Veloce Reports/automatic`;
+- generated JSON, CSV, CycloneDX 1.6, evaluation, M-23-02 (JSON and CSV),
+  workbook, and executive-summary reports under `Documents/Veloce Reports/automatic`;
 - a dashboard with one status line (FIPS mode on, off, or no agent) and one
   list: FIPS module, entropy, post-quantum algorithms, operating
   environment, and the cloud entropy switch. The library file, the module

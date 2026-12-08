@@ -65,8 +65,10 @@ as explicit blind spots, never guessed.
 Console output is the client-facing summary (finding counts, top
 quantum-vulnerable algorithms, next commands); runtime detail is written to
 `<out>/qsearch-run.log`. Report files for both modes: findings.json
-(canonical, pretty-printed), findings.csv, cbom.cdx.json (CycloneDX 1.6),
-m2302-inventory.json, executive-summary.txt, and the workbook exports
+(canonical, pretty-printed), findings.csv, cbom.cdx.json (CycloneDX 1.6,
+docs/cbom-interoperability.md), m2302-inventory.json and m2302-inventory.csv
+(OMB M-23-02 items, docs/cisa-acdi-alignment.md), executive-summary.txt, and
+the workbook exports
 workbook-discovery-findings.csv and workbook-scanning-log.csv, whose
 columns match Light_Rider_CBOM_Template_Updated.xlsx ("Discovery Findings"
 and "Scanning Log" sheets) for direct paste-in.

@@ -20,7 +20,9 @@
            Version="$(ProductVersion)"
            UpgradeCode="B1F95227-6988-4FEA-9705-485619A6E0CB"
            Scope="perMachine">
-    <MajorUpgrade DowngradeErrorMessage="A newer Veloce Desktop version is already installed." />
+    <!-- A rebuilt package of the same version replaces the installed one. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer Veloce Desktop version is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- Brand identity: executable, Start Menu shortcut, Apps and features entry -->

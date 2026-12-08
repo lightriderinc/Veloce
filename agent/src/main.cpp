@@ -36,6 +36,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -46,7 +47,7 @@ using vjson::Value;
 
 namespace {
 
-constexpr const char* kAgentVersion = "1.3.0";
+constexpr const char* kAgentVersion = "1.4.0";
 constexpr int kProtocolVersion = 1;
 constexpr uint32_t kMaxFrame = 1u << 20;
 
@@ -480,73 +481,167 @@ Value cbomRecords() {
     return v;
 }
 
+// CycloneDX 1.6 export of the agent's own cryptography. Every field is one
+// the bom-1.6 schema defines; Lightrider facts ride in `properties`.
+Value cbomProperty(const char* name, const std::string& value) {
+    Value p = Value::object();
+    p.set("name", name);
+    p.set("value", value);
+    return p;
+}
+
+Value cbomSha256(const std::string& hex) {
+    Value hashes = Value::array();
+    Value h = Value::object();
+    h.set("alg", "SHA-256");
+    h.set("content", hex);
+    hashes.push(std::move(h));
+    return hashes;
+}
+
+// A version 4 UUID for the BOM serial number (an identifier, not a secret).
+std::string cbomSerialNumber() {
+    std::random_device rd;
+    unsigned char b[16];
+    for (auto& byte : b) byte = static_cast<unsigned char>(rd() & 0xff);
+    b[6] = static_cast<unsigned char>((b[6] & 0x0f) | 0x40);
+    b[8] = static_cast<unsigned char>((b[8] & 0x3f) | 0x80);
+    char text[46];
+    snprintf(text, sizeof(text),
+             "urn:uuid:%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+             "%02x%02x%02x%02x%02x%02x",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9],
+             b[10], b[11], b[12], b[13], b[14], b[15]);
+    return text;
+}
+
 Value cbomCycloneDx() {
     Value bom = Value::object();
     bom.set("bomFormat", "CycloneDX");
     bom.set("specVersion", "1.6");
+    bom.set("serialNumber", cbomSerialNumber());
     bom.set("version", 1);
+
     Value metadata = Value::object();
-    Value tools = Value::array();
+    char stamp[32] = "";
+    time_t now = time(nullptr);
+    struct tm utc {};
+#ifdef _WIN32
+    gmtime_s(&utc, &now);
+#else
+    gmtime_r(&now, &utc);
+#endif
+    strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &utc);
+    metadata.set("timestamp", stamp);
     Value tool = Value::object();
-    tool.set("vendor", "Lightrider Inc");
+    tool.set("type", "application");
     tool.set("name", "Veloce Agent");
     tool.set("version", kAgentVersion);
-    tools.push(std::move(tool));
+    Value supplier = Value::object();
+    supplier.set("name", "Lightrider Inc");
+    tool.set("supplier", std::move(supplier));
+    Value toolComponents = Value::array();
+    toolComponents.push(std::move(tool));
+    Value tools = Value::object();
+    tools.set("components", std::move(toolComponents));
     metadata.set("tools", std::move(tools));
     bom.set("metadata", std::move(metadata));
 
     Value comps = Value::array();
+    Value dependencies = Value::array();
+    auto dependencyNode = [&](const char* ref, std::vector<const char*> provides) {
+        Value node = Value::object();
+        node.set("ref", ref);
+        if (!provides.empty()) {
+            Value list = Value::array();
+            for (const char* r : provides) list.push(r);
+            node.set("provides", std::move(list));
+        }
+        dependencies.push(std::move(node));
+    };
 
+    // The FIPS module: a library, identified by its hash. The certificate is
+    // a Lightrider property; the schema has no certificate field for modules.
     Value mod = Value::object();
-    mod.set("type", "cryptographic-asset");
+    mod.set("type", "library");
+    mod.set("bom-ref", "veloce-fips-module");
     mod.set("name", "wolfCrypt FIPS 140-3 module");
     mod.set("version",
             g_agent.fipsRecord.getString("fips_module_version", "5.2.1"));
-    Value modProps = Value::object();
-    modProps.set("assetType", "certificate");
-    Value modCert = Value::object();
-    modCert.set("certificationLevel", "FIPS 140-3");
-    modCert.set("certificateNumber",
-                g_agent.fipsRecord.getString("fips_certificate", "#4718"));
-    modProps.set("certificateProperties", std::move(modCert));
-    mod.set("cryptoProperties", std::move(modProps));
-    Value modHashes = Value::array();
-    Value mh = Value::object();
-    mh.set("alg", "SHA-256");
-    mh.set("content", g_agent.fips.sha256());
-    modHashes.push(std::move(mh));
-    mod.set("hashes", std::move(modHashes));
+    mod.set("hashes", cbomSha256(g_agent.fips.sha256()));
+    Value modProps = Value::array();
+    modProps.push(cbomProperty(
+        "veloce:fips-certificate",
+        g_agent.fipsRecord.getString("fips_certificate", "#4718")));
+    modProps.push(cbomProperty(
+        "veloce:validation-claim",
+        g_agent.fipsRecord.getString("validation_claim", "")));
+    mod.set("properties", std::move(modProps));
     comps.push(std::move(mod));
+    dependencyNode("veloce-fips-module", {});
 
-    auto algoComp = [&](const char* name, const char* primitive,
-                        const char* param, int nist) {
+    // The PQC provider runs beside the FIPS boundary and provides the two
+    // post-quantum algorithms.
+    Value provider = Value::object();
+    provider.set("type", "library");
+    provider.set("bom-ref", "veloce-pqc-provider");
+    provider.set("name", "Veloce PQC provider");
+    provider.set("version", g_agent.pqcRecord.getString("source_version", ""));
+    provider.set("hashes", cbomSha256(g_agent.pqc.sha256()));
+    Value providerProps = Value::array();
+    providerProps.push(cbomProperty("veloce:pqc-inside-fips-boundary", "false"));
+    provider.set("properties", std::move(providerProps));
+    comps.push(std::move(provider));
+    dependencyNode("veloce-pqc-provider", {"veloce-ml-kem-768", "veloce-ml-dsa-65"});
+
+    auto algoComp = [&](const char* ref, const char* name, const char* primitive,
+                        const char* param, const char* oid,
+                        std::vector<const char*> functions) {
         Value c = Value::object();
         c.set("type", "cryptographic-asset");
+        c.set("bom-ref", ref);
         c.set("name", name);
         Value cp = Value::object();
         cp.set("assetType", "algorithm");
         Value ap = Value::object();
         ap.set("primitive", primitive);
         ap.set("parameterSetIdentifier", param);
-        ap.set("nistQuantumSecurityLevel", nist);
+        ap.set("executionEnvironment", "software-plain-ram");
+        Value levels = Value::array();
+        levels.push("none");  // outside the boundary of the FIPS certificate
+        ap.set("certificationLevel", std::move(levels));
+        Value fns = Value::array();
+        for (const char* f : functions) fns.push(f);
+        ap.set("cryptoFunctions", std::move(fns));
+        ap.set("nistQuantumSecurityLevel", 3);
         cp.set("algorithmProperties", std::move(ap));
+        cp.set("oid", oid);
         c.set("cryptoProperties", std::move(cp));
         comps.push(std::move(c));
+        dependencyNode(ref, {});
     };
-    algoComp("ML-KEM-768", "kem", "768", 3);
-    algoComp("ML-DSA-65", "signature", "65", 3);
+    algoComp("veloce-ml-kem-768", "ML-KEM-768", "kem", "768",
+             "2.16.840.1.101.3.4.4.2", {"keygen", "encapsulate", "decapsulate"});
+    algoComp("veloce-ml-dsa-65", "ML-DSA-65", "signature", "65",
+             "2.16.840.1.101.3.4.3.18", {"keygen", "sign", "verify"});
 
     Value ent = Value::object();
     ent.set("type", "cryptographic-asset");
-    ent.set("name", "Lightrider local entropy provider (" +
+    ent.set("bom-ref", "veloce-drbg-seed");
+    ent.set("name", "DRBG seed: Lightrider local entropy provider (" +
                         g_agent.fips.seedSourceKind() +
                         " + SP 800-90B RCT/APT health tests)");
     Value entProps = Value::object();
     entProps.set("assetType", "related-crypto-material");
+    Value seed = Value::object();
+    seed.set("type", "seed");
+    entProps.set("relatedCryptoMaterialProperties", std::move(seed));
     ent.set("cryptoProperties", std::move(entProps));
     comps.push(std::move(ent));
+    dependencyNode("veloce-drbg-seed", {});
 
     bom.set("components", std::move(comps));
+    bom.set("dependencies", std::move(dependencies));
     return bom;
 }
 

@@ -98,9 +98,28 @@ def planted_tree(tmp_path):
         '// uses ML-KEM via veloce agent\nlet kp = mlkem_generate_keypair();\n')
     cert = subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout",
-         "/dev/null", "-out", str(tmp_path / "server.pem"), "-days", "1",
+         os.devnull, "-out", str(tmp_path / "server.pem"), "-days", "1",
          "-nodes", "-subj", "/CN=gate-test"],
         capture_output=True)
     if cert.returncode != 0:
         (tmp_path / "server.pem").write_text("")  # cert case then skipped
     return tmp_path
+
+
+def cyclonedx_schema_errors(document):
+    """Violations of the official CycloneDX 1.6 JSON schema (empty: valid)."""
+    jsonschema = pytest.importorskip("jsonschema")
+    schemas = os.path.join(ROOT, "tests", "schemas", "cyclonedx")
+
+    def load(name):
+        with open(os.path.join(schemas, name), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    schema = load("bom-1.6.schema.json")
+    store = {"http://cyclonedx.org/schema/" + name: load(name)
+             for name in ("spdx.schema.json", "jsf-0.82.schema.json")}
+    resolver = jsonschema.RefResolver(schema["$id"], schema, store=store)
+    validator = jsonschema.Draft7Validator(
+        schema, resolver=resolver, format_checker=jsonschema.FormatChecker())
+    return [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:120]}"
+            for e in validator.iter_errors(document)]

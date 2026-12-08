@@ -1,0 +1,826 @@
+// CycloneDX 1.6 CBOM writer (spec 4.8). The file validates against the
+// official bom-1.6 JSON schema and follows the shape other CBOM tools read:
+// a serial number, a bom-ref on every component, a primitive on every
+// algorithm, structured evidence (location and line), and a dependency
+// graph. Lightrider fields ride in `properties`; coverage limitations are
+// BOM metadata, not components.
+//
+// Every evaluated asset of evaluation.json has exactly one component, marked
+// with the property `veloce:label`. Certificates add one component each, with
+// their public key and the algorithms they reference.
+use crate::evaluation::{Asset, Evaluation};
+use crate::hostinfo::HostInfo;
+use crate::jobj;
+use crate::json::J;
+use crate::workbook::iso_date;
+use crate::Finding;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::hash::{BuildHasher, Hasher};
+use std::path::Path;
+
+const MAX_OCCURRENCES: usize = 64;
+
+// ------------------------------------------------------------- algorithms
+
+// What the CBOM states about one algorithm.
+#[derive(Clone)]
+pub struct Alg {
+    pub name: String,
+    pub primitive: &'static str,
+    pub parameter_set: String,
+    pub curve: String,
+    pub functions: &'static [&'static str],
+    pub classical: Option<u32>, // classical security level, bits
+    pub quantum: Option<u32>,   // NIST quantum security category, 0 to 6
+    pub oid: String,
+}
+
+fn alg(name: &str, primitive: &'static str) -> Alg {
+    Alg {
+        name: name.to_string(),
+        primitive,
+        parameter_set: String::new(),
+        curve: String::new(),
+        functions: &[],
+        classical: None,
+        quantum: None,
+        oid: String::new(),
+    }
+}
+
+// Classical strength of an integer-factorization or finite-field key
+// (NIST SP 800-57 Part 1, Table 2).
+fn ifc_strength(bits: u32) -> Option<u32> {
+    match bits {
+        0 => None,
+        b if b >= 15360 => Some(256),
+        b if b >= 7680 => Some(192),
+        b if b >= 3072 => Some(128),
+        b if b >= 2048 => Some(112),
+        b if b >= 1024 => Some(80),
+        _ => Some(0),
+    }
+}
+
+fn with_bits(mut a: Alg, family: &str, bits: u32) -> Alg {
+    if bits > 0 {
+        a.name = format!("{}-{}", family, bits);
+        a.parameter_set = bits.to_string();
+    }
+    a.classical = ifc_strength(bits);
+    a.quantum = Some(0);
+    a
+}
+
+fn rsa(bits: u32) -> Alg {
+    let mut a = with_bits(alg("RSA", "pke"), "RSA", bits);
+    a.functions = &["keygen", "encrypt", "decrypt", "sign", "verify"];
+    a.oid = "1.2.840.113549.1.1.1".to_string();
+    a
+}
+
+// SEC 2 curve name for the spellings qSearch meets.
+fn curve_name(text: &str) -> &'static str {
+    let t = text.to_lowercase();
+    if t.contains("256k1") {
+        "secp256k1"
+    } else if t.contains("p-256") || t.contains("p256") || t.contains("secp256r1") || t.contains("prime256v1") {
+        "secp256r1"
+    } else if t.contains("p-384") || t.contains("p384") || t.contains("secp384r1") {
+        "secp384r1"
+    } else if t.contains("p-521") || t.contains("p521") || t.contains("secp521r1") {
+        "secp521r1"
+    } else {
+        ""
+    }
+}
+
+fn curve_bits(curve: &str) -> u32 {
+    match curve {
+        "secp256r1" | "secp256k1" => 256,
+        "secp384r1" => 384,
+        "secp521r1" => 521,
+        _ => 0,
+    }
+}
+
+// An elliptic-curve algorithm: `family` is EC, ECDSA or ECDH.
+fn ec(family: &str, primitive: &'static str, curve: &str) -> Alg {
+    let mut a = alg(family, primitive);
+    if !curve.is_empty() {
+        a.name = format!("{}-{}", family, curve);
+        a.curve = curve.to_string();
+        let bits = curve_bits(curve);
+        if bits > 0 {
+            a.classical = Some(bits / 2);
+        }
+    }
+    a.quantum = Some(0);
+    match primitive {
+        "signature" => a.functions = &["sign", "verify"],
+        "key-agree" => a.functions = &["keygen"],
+        _ => {}
+    }
+    a
+}
+
+fn pqc(family: &str, primitive: &'static str, set: &str) -> Alg {
+    let mut a = alg(family, primitive);
+    a.functions = if primitive == "kem" {
+        &["keygen", "encapsulate", "decapsulate"]
+    } else {
+        &["keygen", "sign", "verify"]
+    };
+    let (quantum, oid) = match (family, set) {
+        ("ML-KEM", "512") => (Some(1), "2.16.840.1.101.3.4.4.1"),
+        ("ML-KEM", "768") => (Some(3), "2.16.840.1.101.3.4.4.2"),
+        ("ML-KEM", "1024") => (Some(5), "2.16.840.1.101.3.4.4.3"),
+        ("ML-DSA", "44") => (Some(2), "2.16.840.1.101.3.4.3.17"),
+        ("ML-DSA", "65") => (Some(3), "2.16.840.1.101.3.4.3.18"),
+        ("ML-DSA", "87") => (Some(5), "2.16.840.1.101.3.4.3.19"),
+        _ => (None, ""),
+    };
+    if quantum.is_some() {
+        a.name = format!("{}-{}", family, set);
+        a.parameter_set = set.to_string();
+    }
+    a.quantum = quantum;
+    a.oid = oid.to_string();
+    a
+}
+
+fn hash_suffix(text: &str) -> &'static str {
+    let t = text.to_lowercase();
+    for (needle, name) in [
+        ("sha512", "SHA-512"),
+        ("sha384", "SHA-384"),
+        ("sha256", "SHA-256"),
+        ("sha224", "SHA-224"),
+        ("sha1", "SHA-1"),
+        ("md5", "MD5"),
+    ] {
+        if t.contains(needle) {
+            return name;
+        }
+    }
+    ""
+}
+
+// CycloneDX description of a qSearch algorithm label. `bits` is the observed
+// key length (0 when not observed); `hint` is text that may name a curve.
+pub fn describe(label: &str, bits: u32, hint: &str) -> Alg {
+    let kernel = label.strip_prefix("kernel algorithm: ");
+    let key = kernel
+        .or_else(|| label.strip_prefix("SSH host key: "))
+        .unwrap_or(label);
+    let lower = key.to_lowercase();
+
+    if let Some(k) = kernel {
+        // Linux kernel crypto API names.
+        let k = k.to_lowercase();
+        if k.starts_with("pkcs1") {
+            let hash = hash_suffix(&k);
+            let mut a = if hash.is_empty() {
+                alg("RSA-PKCS1-1.5", "pke")
+            } else {
+                let mut s = alg(&format!("RSA-PKCS1-1.5-{}", hash), "signature");
+                s.functions = &["sign", "verify"];
+                s
+            };
+            a.quantum = Some(0);
+            return a;
+        }
+        if k.starts_with("ecdsa") {
+            return ec("ECDSA", "signature", curve_name(&k));
+        }
+        if k.starts_with("ecdh") {
+            return ec("ECDH", "key-agree", curve_name(&k));
+        }
+        if k.starts_with("des3") {
+            return describe("3DES", 0, "");
+        }
+        if k.starts_with("des") {
+            let mut a = alg("DES", "block-cipher");
+            a.classical = Some(56);
+            a.quantum = Some(0);
+            return a;
+        }
+        if k == "arc4" {
+            return describe("RC4", 0, "");
+        }
+        if k.starts_with("md4") {
+            let mut a = alg("MD4", "hash");
+            a.functions = &["digest"];
+            a.quantum = Some(0);
+            return a;
+        }
+        if k.starts_with("md5") {
+            return describe("MD5", 0, "");
+        }
+        if k.starts_with("curve25519") {
+            return describe("X25519", 0, "");
+        }
+        if k == "dh" || k.contains("ffdhe") {
+            return describe("DH", 0, "");
+        }
+    }
+
+    match lower.as_str() {
+        "rsa" => rsa(bits),
+        "rsa-2048" => rsa(2048),
+        "rsa-4096" => rsa(4096),
+        "ecdsa" => ec("ECDSA", "signature", curve_name(hint)),
+        "ecdh" => ec("ECDH", "key-agree", curve_name(hint)),
+        "ec (ecdsa/ecdh)" | "ec" => ec("EC", "pke", curve_name(hint)),
+        "x25519" | "x448" => {
+            let mut a = alg(if lower == "x448" { "X448" } else { "X25519" }, "key-agree");
+            a.curve = if lower == "x448" { "Curve448" } else { "Curve25519" }.to_string();
+            a.functions = &["keygen"];
+            a.classical = Some(if lower == "x448" { 224 } else { 128 });
+            a.quantum = Some(0);
+            a.oid = if lower == "x448" { "1.3.101.111" } else { "1.3.101.110" }.to_string();
+            a
+        }
+        "ed25519" | "ed448" => {
+            let mut a = alg(if lower == "ed448" { "Ed448" } else { "Ed25519" }, "signature");
+            a.curve = if lower == "ed448" { "Ed448" } else { "Ed25519" }.to_string();
+            a.functions = &["keygen", "sign", "verify"];
+            a.classical = Some(if lower == "ed448" { 224 } else { 128 });
+            a.quantum = Some(0);
+            a.oid = if lower == "ed448" { "1.3.101.113" } else { "1.3.101.112" }.to_string();
+            a
+        }
+        "dh" => {
+            let mut a = with_bits(alg("DH", "key-agree"), "DH", bits);
+            a.functions = &["keygen"];
+            a
+        }
+        "dsa" => {
+            let mut a = with_bits(alg("DSA", "signature"), "DSA", bits);
+            a.functions = &["sign", "verify"];
+            a.oid = "1.2.840.10040.4.1".to_string();
+            a
+        }
+        "3des" => {
+            let mut a = alg("3DES", "block-cipher");
+            a.functions = &["encrypt", "decrypt"];
+            a.classical = Some(112);
+            a.quantum = Some(0);
+            a
+        }
+        "rc4" => {
+            let mut a = alg("RC4", "stream-cipher");
+            a.functions = &["encrypt", "decrypt"];
+            a.quantum = Some(0);
+            a
+        }
+        "md5" => {
+            let mut a = alg("MD5", "hash");
+            a.functions = &["digest"];
+            a.quantum = Some(0);
+            a.oid = "1.2.840.113549.2.5".to_string();
+            a
+        }
+        "ml-kem" => pqc("ML-KEM", "kem", ""),
+        "ml-kem (kyber)" => {
+            let mut a = pqc("ML-KEM", "kem", "");
+            a.name = "Kyber".to_string();
+            a
+        }
+        "ml-dsa" => pqc("ML-DSA", "signature", ""),
+        "ml-dsa (dilithium)" => {
+            let mut a = pqc("ML-DSA", "signature", "");
+            a.name = "Dilithium".to_string();
+            a
+        }
+        "slh-dsa" => {
+            let mut a = alg("SLH-DSA", "signature");
+            a.functions = &["keygen", "sign", "verify"];
+            a
+        }
+        "x25519mlkem768 hybrid" => {
+            let mut a = alg("X25519MLKEM768", "kem");
+            a.parameter_set = "768".to_string();
+            a.functions = &["keygen", "encapsulate", "decapsulate"];
+            a.quantum = Some(3);
+            a
+        }
+        _ => {
+            for (prefix, primitive) in [("ML-KEM", "kem"), ("ML-DSA", "signature")] {
+                if let Some(set) = key.strip_prefix(prefix).and_then(|r| r.strip_prefix('-')) {
+                    return pqc(prefix, primitive, set);
+                }
+            }
+            if lower.starts_with("ecdsa/ecdh") {
+                // A named curve without the operation: the key family.
+                return ec("EC", "pke", curve_name(&lower));
+            }
+            let mut a = alg(key, "unknown");
+            if lower.contains("rsa") || lower.contains("ec") {
+                a.quantum = Some(0);
+            }
+            a
+        }
+    }
+}
+
+// Algorithm a certificate was signed with, from its registry-style name.
+fn signature_alg(name: &str, oid: &str) -> Alg {
+    let mut a = alg(name, "signature");
+    a.functions = &["verify"];
+    let (family, set) = match name.rsplit_once('-') {
+        Some((f, s)) if f == "ML-DSA" => (f, s),
+        _ => ("", ""),
+    };
+    if family == "ML-DSA" {
+        return pqc("ML-DSA", "signature", set);
+    }
+    if !name.starts_with("SLH-DSA") {
+        a.quantum = Some(0);
+    }
+    a.oid = oid.to_string();
+    a
+}
+
+// ------------------------------------------------------------- components
+
+fn prop(name: &str, value: &str) -> J {
+    jobj! { "name" => J::s(name), "value" => J::s(value) }
+}
+
+fn algorithm_properties(a: &Alg) -> J {
+    let mut members = vec![("primitive".to_string(), J::s(a.primitive))];
+    if !a.parameter_set.is_empty() {
+        members.push(("parameterSetIdentifier".to_string(), J::s(&a.parameter_set)));
+    }
+    if !a.curve.is_empty() {
+        members.push(("curve".to_string(), J::s(&a.curve)));
+    }
+    if !a.functions.is_empty() {
+        members.push((
+            "cryptoFunctions".to_string(),
+            J::Arr(a.functions.iter().map(|f| J::s(f)).collect()),
+        ));
+    }
+    if let Some(level) = a.classical {
+        members.push(("classicalSecurityLevel".to_string(), J::Num(level as f64)));
+    }
+    if let Some(level) = a.quantum {
+        members.push(("nistQuantumSecurityLevel".to_string(), J::Num(level as f64)));
+    }
+    J::Obj(members)
+}
+
+fn crypto_properties(a: &Alg) -> J {
+    let mut members = vec![
+        ("assetType".to_string(), J::s("algorithm")),
+        ("algorithmProperties".to_string(), algorithm_properties(a)),
+    ];
+    if !a.oid.is_empty() {
+        members.push(("oid".to_string(), J::s(&a.oid)));
+    }
+    J::Obj(members)
+}
+
+// Evidence of one finding: the place, the line for a source match, and the
+// matched pattern or collector note. Source text is never copied.
+fn occurrence(f: &Finding) -> J {
+    let mut members = vec![("location".to_string(), J::s(&f.asset))];
+    let line = f
+        .evidence
+        .rsplit_once(':')
+        .filter(|(path, _)| *path == f.asset)
+        .and_then(|(_, n)| n.parse::<u32>().ok());
+    if let Some(n) = line {
+        members.push(("line".to_string(), J::Num(n as f64)));
+        if let Some(needle) = f.detail.strip_prefix("pattern \"").and_then(|d| d.split('"').next()) {
+            members.push(("additionalContext".to_string(), J::s(&format!("pattern {}", needle))));
+        }
+    } else if !f.evidence.starts_with("sha256:") && f.evidence != f.asset && f.evidence != "unreadable" {
+        let context = f.evidence.strip_prefix(&f.asset).unwrap_or(&f.evidence).trim();
+        if !context.is_empty() {
+            members.push(("additionalContext".to_string(), J::s(context)));
+        }
+    }
+    J::Obj(members)
+}
+
+fn evidence(findings: &[&Finding]) -> J {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut occurrences: Vec<J> = Vec::new();
+    for f in findings {
+        let o = occurrence(f);
+        if seen.insert(o.dump()) && occurrences.len() < MAX_OCCURRENCES {
+            occurrences.push(o);
+        }
+    }
+    jobj! { "occurrences" => J::Arr(occurrences) }
+}
+
+fn sha256_hashes(findings: &[&Finding]) -> Option<J> {
+    let digests: BTreeSet<&str> = findings
+        .iter()
+        .filter_map(|f| f.evidence.strip_prefix("sha256:"))
+        .filter(|d| d.len() == 64)
+        .collect();
+    if digests.len() != 1 {
+        return None;
+    }
+    Some(J::Arr(vec![jobj! {
+        "alg" => J::s("SHA-256"),
+        "content" => J::s(digests.iter().next().unwrap()),
+    }]))
+}
+
+enum Kind {
+    Algorithm,
+    Protocol(&'static str),
+    Material,
+    Library,
+    Application,
+    File,
+    Setting,
+}
+
+fn kind(asset: &Asset) -> Kind {
+    let n = asset.name.as_str();
+    let service = |s: &str| asset.services.iter().any(|v| v == s);
+    if n.starts_with("tool:") || n.starts_with("process crypto usage") {
+        Kind::Application
+    } else if n.starts_with("kernel crypto API:") || asset.asset_type == "library" {
+        Kind::Library
+    } else if n.starts_with("sshd policy:") {
+        Kind::Protocol("ssh")
+    } else if asset.asset_type == "protocol" {
+        Kind::Protocol("tls")
+    } else if asset.asset_type == "related-crypto-material" {
+        Kind::Material
+    } else if asset.asset_type == "configuration" {
+        Kind::File
+    } else if service("operating environment") {
+        Kind::Setting
+    } else if asset.asset_type == "certificate" || service("authentication (trust anchors)") {
+        // A certificate store, or a certificate the reader could not follow.
+        Kind::File
+    } else {
+        Kind::Algorithm
+    }
+}
+
+struct Builder {
+    components: Vec<J>,
+    refs: Vec<String>,
+    depends: BTreeMap<String, BTreeSet<String>>,
+    alg_refs: BTreeMap<String, String>, // CycloneDX algorithm name -> bom-ref
+}
+
+impl Builder {
+    fn push(&mut self, bom_ref: &str, component: J) {
+        self.refs.push(bom_ref.to_string());
+        self.components.push(component);
+    }
+
+    fn link(&mut self, from: &str, to: &str) {
+        self.depends
+            .entry(from.to_string())
+            .or_default()
+            .insert(to.to_string());
+    }
+
+    // bom-ref of the algorithm component with this description; created on
+    // first use for algorithms a certificate or a key refers to.
+    fn algorithm_ref(&mut self, a: &Alg) -> String {
+        if let Some(existing) = self.alg_refs.get(&a.name) {
+            return existing.clone();
+        }
+        let bom_ref = format!("veloce-alg-{}", self.alg_refs.len() + 1);
+        self.alg_refs.insert(a.name.clone(), bom_ref.clone());
+        let component = jobj! {
+            "type" => J::s("cryptographic-asset"),
+            "bom-ref" => J::s(&bom_ref),
+            "name" => J::s(&a.name),
+            "cryptoProperties" => crypto_properties(a),
+        };
+        self.push(&bom_ref, component);
+        bom_ref
+    }
+}
+
+fn common_name(subject: &str) -> &str {
+    subject
+        .split(", ")
+        .find_map(|part| part.strip_prefix("CN="))
+        .unwrap_or(subject)
+}
+
+// RFC 3339 UTC timestamp of a UNIX time.
+pub fn iso_timestamp(epoch: u64) -> String {
+    let s = epoch % 86400;
+    format!("{}T{:02}:{:02}:{:02}Z", iso_date(epoch), s / 3600, (s / 60) % 60, s % 60)
+}
+
+// A version 4 UUID. The standard library seeds RandomState from the
+// operating system's random source; no other dependency is needed.
+fn serial_number() -> String {
+    let word = |salt: u64| {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(salt);
+        h.finish()
+    };
+    let (a, b) = (word(1), word(2));
+    format!(
+        "urn:uuid:{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        (a >> 32) as u32,
+        (a >> 16) as u16,
+        a & 0x0fff,
+        ((b >> 48) & 0x3fff) | 0x8000,
+        b & 0xffff_ffff_ffff
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write(
+    out: &Path,
+    findings: &[Finding],
+    eval: &Evaluation,
+    host: &HostInfo,
+    scope: &str,
+    mode: &str,
+    version: &str,
+    now: u64,
+) {
+    let mut by_label: BTreeMap<&str, Vec<&Finding>> = BTreeMap::new();
+    for f in findings.iter().filter(|f| f.service != "coverage limitation") {
+        by_label.entry(f.algorithm.as_str()).or_default().push(f);
+    }
+    let mut b = Builder {
+        components: Vec::new(),
+        refs: Vec::new(),
+        depends: BTreeMap::new(),
+        alg_refs: BTreeMap::new(),
+    };
+
+    // One component per evaluated asset.
+    for (i, asset) in eval.assets.iter().enumerate() {
+        let bom_ref = format!("veloce-asset-{}", i + 1);
+        let empty: Vec<&Finding> = Vec::new();
+        let hits = by_label.get(asset.name.as_str()).unwrap_or(&empty);
+        let mut props = vec![
+            prop("veloce:label", &asset.name),
+            prop("veloce:classification", &asset.classification),
+            prop("veloce:risk", &asset.risk),
+            prop("veloce:priority", &asset.priority),
+            prop("veloce:occurrences", &asset.occurrences.to_string()),
+            prop("veloce:services", &asset.services.join("; ")),
+        ];
+        if !asset.target.is_empty() {
+            props.push(prop("veloce:target", &asset.target));
+        }
+        // One key length when every observation agrees.
+        let sizes: BTreeSet<u32> = hits.iter().map(|f| f.key_bits).collect();
+        let bits = if sizes.len() == 1 { *sizes.iter().next().unwrap() } else { 0 };
+        // The evidence of an SSH host key names its key type and curve.
+        let hint = hits.first().map(|f| f.evidence.as_str()).unwrap_or("");
+
+        let mut members: Vec<(String, J)> = Vec::new();
+        let mut put = |k: &str, v: J| members.push((k.to_string(), v));
+        match kind(asset) {
+            Kind::Algorithm => {
+                let a = describe(&asset.name, bits, "");
+                b.alg_refs.entry(a.name.clone()).or_insert_with(|| bom_ref.clone());
+                put("type", J::s("cryptographic-asset"));
+                put("bom-ref", J::s(&bom_ref));
+                put("name", J::s(&a.name));
+                put("cryptoProperties", crypto_properties(&a));
+            }
+            Kind::Protocol(protocol) => {
+                put("type", J::s("cryptographic-asset"));
+                put("bom-ref", J::s(&bom_ref));
+                put("name", J::s(&asset.name));
+                put(
+                    "cryptoProperties",
+                    jobj! {
+                        "assetType" => J::s("protocol"),
+                        "protocolProperties" => jobj! { "type" => J::s(protocol) },
+                    },
+                );
+            }
+            Kind::Material => {
+                let a = describe(&asset.name, bits, hint);
+                let alg_ref = b.algorithm_ref(&a);
+                b.link(&bom_ref, &alg_ref);
+                let mut material = vec![
+                    ("type".to_string(), J::s("public-key")),
+                    ("algorithmRef".to_string(), J::s(&alg_ref)),
+                ];
+                if bits > 0 {
+                    material.push(("size".to_string(), J::Num(bits as f64)));
+                }
+                material.push(("format".to_string(), J::s("OpenSSH")));
+                put("type", J::s("cryptographic-asset"));
+                put("bom-ref", J::s(&bom_ref));
+                put("name", J::s(&asset.name));
+                put(
+                    "cryptoProperties",
+                    jobj! {
+                        "assetType" => J::s("related-crypto-material"),
+                        "relatedCryptoMaterialProperties" => J::Obj(material),
+                    },
+                );
+            }
+            Kind::Library => {
+                // "library: <product> (<file name>)" names the product.
+                let product = asset
+                    .name
+                    .strip_prefix("library: ")
+                    .map(|rest| rest.rsplit_once(" (").map(|(p, _)| p).unwrap_or(rest))
+                    .unwrap_or(&asset.name);
+                put("type", J::s("library"));
+                put("bom-ref", J::s(&bom_ref));
+                put("name", J::s(product));
+                if let Some(hashes) = sha256_hashes(hits) {
+                    put("hashes", hashes);
+                }
+            }
+            Kind::Application => {
+                put("type", J::s("application"));
+                put("bom-ref", J::s(&bom_ref));
+                put("name", J::s(asset.name.strip_prefix("tool: ").unwrap_or(&asset.name)));
+            }
+            Kind::File => {
+                put("type", J::s("file"));
+                put("bom-ref", J::s(&bom_ref));
+                put("name", J::s(&asset.name));
+            }
+            Kind::Setting => {
+                put("type", J::s("data"));
+                put("bom-ref", J::s(&bom_ref));
+                put("name", J::s(&asset.name));
+                put(
+                    "data",
+                    J::Arr(vec![jobj! { "type" => J::s("configuration"), "name" => J::s(&asset.name) }]),
+                );
+            }
+        }
+        if asset.name.starts_with("kernel algorithm: ") {
+            put("description", J::s("Registered with the Linux kernel crypto API"));
+        }
+        put("properties", J::Arr(props));
+        put("evidence", evidence(hits));
+        b.push(&bom_ref, J::Obj(members));
+    }
+
+    // One component per certificate, with its public key.
+    let mut certs: BTreeMap<&str, Vec<&Finding>> = BTreeMap::new();
+    for f in findings.iter().filter(|f| f.cert.is_some()) {
+        certs.entry(f.evidence.as_str()).or_default().push(f);
+    }
+    for (n, (fingerprint, hits)) in certs.iter().enumerate() {
+        let first = hits[0];
+        let cert = first.cert.as_ref().unwrap();
+        let cert_ref = format!("veloce-cert-{}", n + 1);
+        let key_ref = format!("veloce-key-{}", n + 1);
+
+        let key_alg = describe(&cert.key_algorithm, cert.key_bits, &cert.curve);
+        let key_alg_ref = b.algorithm_ref(&key_alg);
+        let mut key = vec![
+            ("type".to_string(), J::s("public-key")),
+            ("algorithmRef".to_string(), J::s(&key_alg_ref)),
+        ];
+        if cert.key_bits > 0 {
+            key.push(("size".to_string(), J::Num(cert.key_bits as f64)));
+        }
+        key.push(("format".to_string(), J::s("X.509 SubjectPublicKeyInfo")));
+        let name = common_name(&cert.subject);
+        b.push(
+            &key_ref,
+            jobj! {
+                "type" => J::s("cryptographic-asset"),
+                "bom-ref" => J::s(&key_ref),
+                "name" => J::s(&format!("{} public key", name)),
+                "cryptoProperties" => jobj! {
+                    "assetType" => J::s("related-crypto-material"),
+                    "relatedCryptoMaterialProperties" => J::Obj(key),
+                },
+            },
+        );
+        b.link(&key_ref, &key_alg_ref);
+        b.link(&cert_ref, &key_ref);
+
+        let mut properties = vec![("subjectName".to_string(), J::s(&cert.subject))];
+        properties.push(("issuerName".to_string(), J::s(&cert.issuer)));
+        if !cert.not_before.is_empty() {
+            properties.push(("notValidBefore".to_string(), J::s(&cert.not_before)));
+        }
+        if !cert.not_after.is_empty() {
+            properties.push(("notValidAfter".to_string(), J::s(&cert.not_after)));
+        }
+        if !cert.signature_algorithm.is_empty() {
+            let sig = signature_alg(&cert.signature_algorithm, &cert.signature_oid);
+            let sig_ref = b.algorithm_ref(&sig);
+            properties.push(("signatureAlgorithmRef".to_string(), J::s(&sig_ref)));
+            b.link(&cert_ref, &sig_ref);
+        }
+        properties.push(("subjectPublicKeyRef".to_string(), J::s(&key_ref)));
+        properties.push(("certificateFormat".to_string(), J::s("X.509")));
+
+        let mut props = vec![
+            prop("veloce:classification", &first.classification),
+            prop("veloce:risk", &first.risk),
+            prop("veloce:priority", crate::evaluation::priority(first)),
+        ];
+        let target = crate::evaluation::target(first);
+        if !target.is_empty() {
+            props.push(prop("veloce:target", target));
+        }
+        let mut members = vec![
+            ("type".to_string(), J::s("cryptographic-asset")),
+            ("bom-ref".to_string(), J::s(&cert_ref)),
+            ("name".to_string(), J::s(name)),
+        ];
+        if let Some(hex) = fingerprint.strip_prefix("sha256:") {
+            members.push((
+                "hashes".to_string(),
+                J::Arr(vec![jobj! { "alg" => J::s("SHA-256"), "content" => J::s(hex) }]),
+            ));
+        }
+        members.push((
+            "cryptoProperties".to_string(),
+            jobj! {
+                "assetType" => J::s("certificate"),
+                "certificateProperties" => J::Obj(properties),
+            },
+        ));
+        members.push(("properties".to_string(), J::Arr(props)));
+        members.push(("evidence".to_string(), evidence(hits)));
+        b.push(&cert_ref, J::Obj(members));
+    }
+
+    // The subject of the BOM and the dependency graph: the subject uses every
+    // discovered asset; certificates and keys point at their algorithms.
+    let subject_ref = "veloce-subject";
+    let host_scope = mode != "scan";
+    let subject_name = if host_scope {
+        host.hostname.clone()
+    } else {
+        Path::new(scope)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| scope.to_string())
+    };
+    let mut dependencies: Vec<J> = vec![jobj! {
+        "ref" => J::s(subject_ref),
+        "dependsOn" => J::Arr(b.refs.iter().map(|r| J::s(r)).collect()),
+    }];
+    for r in &b.refs {
+        let mut entry = vec![("ref".to_string(), J::s(r))];
+        if let Some(targets) = b.depends.get(r) {
+            entry.push((
+                "dependsOn".to_string(),
+                J::Arr(targets.iter().map(|t| J::s(t)).collect()),
+            ));
+        }
+        dependencies.push(J::Obj(entry));
+    }
+
+    let mut meta_props = vec![
+        prop("veloce:scan-mode", mode),
+        prop("veloce:scan-scope", scope),
+        prop("veloce:operating-system", &host.os_label()),
+        prop("veloce:architecture", &host.arch),
+        prop("veloce:rule-version", crate::evaluation::RULE_VERSION),
+    ];
+    for (asset, limitation) in &eval.blind_spots {
+        meta_props.push(prop("veloce:blind-spot", &format!("{}: {}", asset, limitation)));
+    }
+    let bom = jobj! {
+        "$schema" => J::s("http://cyclonedx.org/schema/bom-1.6.schema.json"),
+        "bomFormat" => J::s("CycloneDX"),
+        "specVersion" => J::s("1.6"),
+        "serialNumber" => J::s(&serial_number()),
+        "version" => J::Num(1.0),
+        "metadata" => jobj! {
+            "timestamp" => J::s(&iso_timestamp(now)),
+            "lifecycles" => J::Arr(vec![jobj! { "phase" => J::s("discovery") }]),
+            "tools" => jobj! {
+                "components" => J::Arr(vec![jobj! {
+                    "type" => J::s("application"),
+                    "name" => J::s("qSearch"),
+                    "version" => J::s(version),
+                    "supplier" => jobj! { "name" => J::s("Lightrider Inc") },
+                }]),
+            },
+            "component" => jobj! {
+                "type" => J::s(if host_scope { "device" } else { "application" }),
+                "bom-ref" => J::s(subject_ref),
+                "name" => J::s(&subject_name),
+                "description" => J::s(&format!("qSearch scope: {}", scope)),
+            },
+            "properties" => J::Arr(meta_props),
+        },
+        "components" => J::Arr(b.components),
+        "dependencies" => J::Arr(dependencies),
+    };
+    fs::write(out.join("cbom.cdx.json"), bom.pretty()).expect("write cbom.cdx.json");
+}
