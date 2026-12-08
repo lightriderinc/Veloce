@@ -26,7 +26,7 @@ from ._client import (
     default_socket_path,
 )
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 __all__ = [
     "initialize", "health", "version",
     "list_policy_profiles", "list_crypto_providers",

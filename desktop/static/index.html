@@ -30,13 +30,13 @@
       </div>
       <nav aria-label="Primary navigation">
         <button class="nav-item active" data-page="dashboard">
-          <span class="nav-icon" aria-hidden="true">◫</span>Security dashboard
+          <span class="nav-icon" aria-hidden="true">◫</span>Dashboard
         </button>
         <button class="nav-item" data-page="qsearch">
           <span class="nav-icon" aria-hidden="true">⌕</span>qSearch
         </button>
-        <button class="nav-item" data-page="entropy">
-          <span class="nav-icon" aria-hidden="true">∿</span>Entropy
+        <button class="nav-item" data-page="kex">
+          <span class="nav-icon" aria-hidden="true">⇄</span>Key exchange
         </button>
       </nav>
       <div class="sidebar-foot">
@@ -47,233 +47,233 @@
 
     <main>
       <header class="topbar">
-        <div>
-          <p class="eyebrow">Lightrider Inc</p>
-          <h1 id="page-title">Security dashboard</h1>
-        </div>
+        <h1 id="page-title">Dashboard</h1>
         <div class="live-pill"><span id="live-dot"></span><span id="live-label">Checking agent</span></div>
       </header>
 
       <section id="dashboard-page" class="page active">
-        <div class="hero-card">
-          <div>
-            <p class="eyebrow">Cryptographic runtime</p>
-            <h2>FIPS module assurance</h2>
-            <p id="fips-message" class="muted">Reading the local Veloce agent…</p>
+        <div class="hero-card status-hero">
+          <span id="status-glyph" class="status-glyph" aria-hidden="true">…</span>
+          <div class="status-copy">
+            <h2 id="status-title">Checking</h2>
+            <p id="status-detail" class="muted">Reading the local Veloce agent…</p>
           </div>
-          <div class="hero-actions">
-            <button id="refresh-fips" class="secondary-button">Refresh</button>
-            <button id="run-self-test" class="primary-button">Run self-tests</button>
+          <button id="run-self-test" class="secondary-button">Run self-tests</button>
+        </div>
+
+        <article class="panel list-panel">
+          <ul id="status-list" class="status-list"></ul>
+          <div class="status-row">
+            <span id="mixin-dot" class="status-dot off" aria-hidden="true"></span>
+            <div>
+              <strong class="row-title">Cloud entropy</strong>
+              <span id="mixin-detail" class="row-sub">Optional input from Lightrider EMS</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="mixin-toggle" aria-label="Cloud entropy">
+              <span class="slider"></span>
+            </label>
           </div>
-        </div>
-
-        <div class="metric-grid">
-          <article class="metric-card">
-            <span class="metric-label">Approved mode</span>
-            <strong id="approved-value">—</strong>
-            <small id="approved-detail">Awaiting live status</small>
-          </article>
-          <article class="metric-card">
-            <span class="metric-label">FIPS module</span>
-            <strong id="fips-value">—</strong>
-            <small id="fips-detail">Certificate and version</small>
-          </article>
-          <article class="metric-card">
-            <span class="metric-label">Entropy</span>
-            <strong id="entropy-value">—</strong>
-            <small id="entropy-detail">Fail-closed source health</small>
-          </article>
-          <article class="metric-card">
-            <span class="metric-label">PQC provider</span>
-            <strong id="pqc-value">—</strong>
-            <small id="pqc-detail">ML-KEM-768 + ML-DSA-65</small>
-          </article>
-        </div>
-
-        <div class="content-grid">
-          <article class="panel">
-            <div class="panel-heading">
-              <div><p class="eyebrow">Boundary view</p><h3>Validation components</h3></div>
-              <span id="validation-source" class="tag">No live data</span>
-            </div>
-            <div id="validation-items" class="validation-list"></div>
-          </article>
-          <article class="panel detail-panel">
-            <div class="panel-heading"><div><p class="eyebrow">Module record</p><h3>Build identity</h3></div></div>
-            <dl id="module-record" class="record-list"></dl>
-            <div class="boundary-note">
-              <strong>Boundary disclosure</strong>
-              <p>ML-KEM and ML-DSA are provided beside the v5 FIPS boundary. The dashboard never labels them as inside certificate #4718.</p>
-            </div>
-          </article>
-        </div>
-
-        <article id="self-test-panel" class="panel hidden">
-          <div class="panel-heading"><div><p class="eyebrow">On-demand result</p><h3>Self-tests</h3></div></div>
-          <pre id="self-test-output"></pre>
         </article>
+
+        <details class="panel fold list-panel">
+          <summary><h3>Details</h3></summary>
+          <dl id="module-record" class="record-list"></dl>
+          <pre id="self-test-output" class="hidden"></pre>
+        </details>
       </section>
 
       <section id="qsearch-page" class="page">
-        <div class="scan-hero">
+        <div id="license-locked" class="scan-hero">
           <div>
-            <p class="eyebrow">Cryptographic discovery</p>
-            <h2>Find quantum-vulnerable cryptography</h2>
-            <p class="muted">Scan source code and certificates locally. No project content leaves this computer.</p>
+            <h2>Enable qSearch</h2>
+            <p id="license-message" class="muted">Enter a Lightrider API key to enable qSearch.</p>
           </div>
           <div class="scan-controls">
-            <label for="scan-path">Folder to scan</label>
+            <label for="api-key">Lightrider API key</label>
             <div class="path-row">
-              <input id="scan-path" type="text" placeholder="Choose a project folder" autocomplete="off" spellcheck="false">
-              <button id="choose-folder" class="secondary-button">Choose folder</button>
-              <button id="start-scan" class="primary-button">Start qSearch</button>
+              <input id="api-key" type="password" placeholder="lr_…" autocomplete="off" spellcheck="false">
+              <button id="activate-key" class="primary-button">Activate</button>
+            </div>
+            <p class="field-note">A Lightrider platform key or an EMS key. Checked with Lightrider and stored on this computer. Scans run locally.</p>
+          </div>
+        </div>
+
+        <div id="qsearch-active" class="hidden">
+          <div class="hero-card">
+            <div>
+              <h2>Cryptography on this computer</h2>
+              <p id="discovery-status" class="muted">Starting automatic discovery…</p>
+            </div>
+            <div class="hero-actions">
+              <button id="open-report" class="secondary-button">Open report folder</button>
+              <button id="rescan" class="primary-button">Scan now</button>
             </div>
           </div>
-        </div>
 
-        <div id="scan-progress" class="progress-panel hidden" aria-live="polite">
-          <div class="spinner" aria-hidden="true"></div>
-          <div><strong>qSearch is scanning</strong><p id="scan-progress-text">Inspecting source and certificates…</p></div>
-        </div>
+          <div class="license-bar">
+            <span id="license-state" class="flow-state">API key</span>
+            <span id="license-detail" class="license-detail"></span>
+            <button id="check-key" class="quiet-button inline">Check now</button>
+            <button id="remove-key" class="quiet-button inline">Remove key</button>
+          </div>
 
-        <div id="scan-results" class="hidden">
-          <div class="result-heading">
-            <div><p class="eyebrow">Latest report</p><h2>Discovery results</h2><p id="scan-location" class="muted"></p></div>
-            <button id="open-report" class="secondary-button">Open report folder</button>
-          </div>
-          <div class="metric-grid scan-metrics">
-            <article class="metric-card"><span class="metric-label">Files scanned</span><strong id="files-count">0</strong><small>Readable source and certificate files</small></article>
-            <article class="metric-card danger"><span class="metric-label">Quantum-vulnerable</span><strong id="vulnerable-count">0</strong><small>Prioritize migration planning</small></article>
-            <article class="metric-card"><span class="metric-label">High risk</span><strong id="high-count">0</strong><small>High-priority findings</small></article>
-            <article class="metric-card success"><span class="metric-label">PQC-ready</span><strong id="pqc-count">0</strong><small>Post-quantum usage detected</small></article>
-          </div>
-          <div class="content-grid">
-            <article class="panel">
-              <div class="panel-heading"><div><p class="eyebrow">Top signals</p><h3>Algorithms by count</h3></div></div>
-              <div id="algorithm-chart" class="bar-chart"></div>
-            </article>
-            <article class="panel report-files">
-              <div class="panel-heading"><div><p class="eyebrow">Output set</p><h3>Generated evidence</h3></div></div>
-              <ul>
-                <li><strong>findings.json / findings.csv</strong><span>Canonical and tabular findings</span></li>
-                <li><strong>cbom.cdx.json</strong><span>CycloneDX 1.6 CBOM</span></li>
-                <li><strong>executive-summary.txt</strong><span>Client-facing summary</span></li>
-                <li><strong>m2302-inventory.json</strong><span>OMB M-23-02 inventory</span></li>
-                <li><strong>workbook-*.csv</strong><span>Light Rider CBOM workbook rows</span></li>
-              </ul>
-            </article>
-          </div>
-          <article class="panel findings-panel">
-            <div class="panel-heading"><div><p class="eyebrow">Findings</p><h3>Observed cryptography</h3></div><span id="findings-note" class="tag"></span></div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Algorithm</th><th>Classification</th><th>Risk</th><th>Asset</th></tr></thead>
-                <tbody id="findings-body"></tbody>
-              </table>
+          <article class="panel scope-panel">
+            <div class="panel-heading">
+              <h3>Scan scope</h3>
+              <button id="choose-folder" class="secondary-button">Add folder</button>
+            </div>
+            <ul id="watch-folders" class="folder-list"></ul>
+          </article>
+
+          <article class="panel scope-panel">
+            <div class="panel-heading">
+              <h3>Scan schedule</h3>
+              <label class="switch">
+                <input type="checkbox" id="schedule-enabled" aria-label="Automatic scans">
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="schedule-row">
+              <label for="schedule-every">Scan every</label>
+              <input id="schedule-every" type="number" min="1" max="999" step="1" inputmode="numeric">
+              <select id="schedule-unit" aria-label="Interval unit">
+                <option value="minutes">minutes</option>
+                <option value="hours">hours</option>
+                <option value="days">days</option>
+                <option value="weeks">weeks</option>
+              </select>
+              <button id="schedule-save" class="secondary-button">Save</button>
+              <span id="schedule-next" class="schedule-next"></span>
             </div>
           </article>
+
+          <div id="scan-progress" class="progress-panel hidden" aria-live="polite">
+            <div class="spinner" aria-hidden="true"></div>
+            <strong>qSearch is scanning</strong>
+          </div>
+
+          <div id="scan-results" class="hidden">
+            <div class="metric-grid scan-metrics">
+              <article class="metric-card"><span class="metric-label">PQC readiness</span><strong id="readiness-value">—</strong><small id="readiness-detail"></small></article>
+              <article class="metric-card danger"><span class="metric-label">Quantum-vulnerable</span><strong id="vulnerable-count">0</strong><small id="vulnerable-detail"></small></article>
+              <article class="metric-card danger"><span class="metric-label">Migrate first (P1)</span><strong id="p1-count">0</strong><small id="priority-detail"></small></article>
+              <article class="metric-card success"><span class="metric-label">PQC-ready</span><strong id="pqc-count">0</strong><small>Findings</small></article>
+            </div>
+
+            <article class="panel findings-panel">
+              <div class="panel-heading"><h3>Cryptographic assets (CBOM)</h3><span id="cbom-note" class="tag"></span></div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Asset</th><th>Type</th><th>Status</th><th>Priority</th><th>Seen</th><th>Replace with</th></tr></thead>
+                  <tbody id="cbom-body"></tbody>
+                </table>
+              </div>
+              <p id="priority-legend" class="legend">
+                <span><span class="priority p1">P1</span> Protects confidentiality</span>
+                <span><span class="priority p2">P2</span> Signatures and authentication</span>
+                <span><span class="priority p3">P3</span> Legacy or unconfirmed, review</span>
+              </p>
+            </article>
+
+            <article id="blind-panel" class="panel findings-panel hidden">
+              <div class="panel-heading"><h3>Not covered</h3><span id="blind-note" class="tag"></span></div>
+              <ul id="blind-spots" class="note-list"></ul>
+            </article>
+
+            <details class="panel findings-panel fold">
+              <summary><h3>All findings</h3><span id="findings-note" class="tag"></span></summary>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Algorithm</th><th>Status</th><th>Priority</th><th>Service</th><th>Location</th></tr></thead>
+                  <tbody id="findings-body"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
         </div>
       </section>
 
-      <section id="entropy-page" class="page">
+      <section id="kex-page" class="page">
         <div class="hero-card">
           <div>
-            <p class="eyebrow">Entropy</p>
-            <h2>Where your randomness comes from</h2>
-            <p id="entropy-message" class="muted">Reading the local Veloce agent…</p>
+            <h2>ML-KEM-768 key exchange</h2>
+            <p id="kex-message" class="muted">This computer is one party. The other party runs Veloce on a second computer.</p>
           </div>
           <div class="hero-actions">
-            <button id="refresh-entropy" class="secondary-button">Refresh</button>
+            <div class="segmented" role="group" aria-label="Role of this computer">
+              <button id="kex-role-start" class="segment active" aria-pressed="true">Start</button>
+              <button id="kex-role-respond" class="segment" aria-pressed="false">Respond</button>
+            </div>
           </div>
         </div>
 
-        <div class="flow" role="list" aria-label="Entropy flow">
-          <div class="flow-step" role="listitem">
-            <span class="flow-icon" aria-hidden="true">⚡</span>
-            <strong>Hardware source</strong>
-            <span id="flow-source-state" class="flow-state">Checking</span>
-            <p id="flow-source-text">Random bits from this computer's processor</p>
-          </div>
-          <div class="flow-arrow" aria-hidden="true">→</div>
-          <div class="flow-step" role="listitem">
-            <span class="flow-icon" aria-hidden="true">✓</span>
-            <strong>Health checks</strong>
-            <span id="flow-health-state" class="flow-state">Checking</span>
-            <p id="flow-health-text">Every block is tested before use</p>
-          </div>
-          <div class="flow-arrow" aria-hidden="true">→</div>
-          <div class="flow-step" role="listitem">
-            <span class="flow-icon" aria-hidden="true">⚙</span>
-            <strong>FIPS random generator</strong>
-            <span id="flow-drbg-state" class="flow-state">Checking</span>
-            <p id="flow-drbg-text">Certified generator, refreshed from the source</p>
-          </div>
-          <div class="flow-arrow" aria-hidden="true">→</div>
-          <div class="flow-step" role="listitem">
-            <span class="flow-icon" aria-hidden="true">🔑</span>
-            <strong>Keys and signatures</strong>
-            <span id="flow-keys-state" class="flow-state">Checking</span>
-            <p>Post-quantum keys, signatures, TLS</p>
-          </div>
-        </div>
-        <div class="flow-cloud">
-          <span class="flow-icon" aria-hidden="true">☁</span>
-          <span><strong>Cloud entropy</strong> from Lightrider EMS joins the generator as extra input. It never replaces the hardware source.</span>
-          <span id="flow-cloud-state" class="flow-state">Off</span>
-        </div>
-
-        <div class="metric-grid">
-          <article class="metric-card">
-            <span class="metric-label">Hardware source</span>
-            <strong id="src-value">—</strong>
-            <small id="src-detail">Awaiting live status</small>
-          </article>
-          <article class="metric-card">
-            <span class="metric-label">Health checks</span>
-            <strong id="health-value">—</strong>
-            <small id="health-detail">Blocks checked before use</small>
-          </article>
-          <article class="metric-card">
-            <span class="metric-label">Random generator</span>
-            <strong id="drbg-value">—</strong>
-            <small id="drbg-detail">Last refresh time</small>
-          </article>
-          <article class="metric-card">
-            <span class="metric-label">Cloud entropy</span>
-            <strong id="cloud-value">—</strong>
-            <small id="cloud-detail">Optional extra input</small>
-          </article>
-        </div>
-
-        <div class="content-grid">
+        <div id="kex-start" class="content-grid kex-steps">
           <article class="panel">
             <div class="panel-heading">
-              <div><p class="eyebrow">Cloud entropy</p><h3>Lightrider EMS</h3></div>
-              <span id="mixin-state" class="tag">off</span>
+              <h3>1 · Send the public key</h3>
+              <button id="kex-create" class="primary-button">Create key pair</button>
             </div>
-            <p class="muted">Turn this on to receive signed randomness packets from the Lightrider cloud. Each packet is checked for authenticity and freshness, then folded into the generator as extra input. If the cloud is unreachable, Veloce keeps running on the hardware source alone.</p>
-            <div class="mixin-row">
-              <label class="switch">
-                <input type="checkbox" id="mixin-toggle" aria-label="Cloud entropy">
-                <span class="slider"></span>
-              </label>
-              <span id="mixin-label">Cloud entropy off</span>
+            <textarea id="kex-offer-out" class="kex-text" rows="5" readonly spellcheck="false" aria-label="Public-key message" placeholder="The public-key message appears here."></textarea>
+            <div class="kex-actions">
+              <button id="kex-offer-copy" class="secondary-button" disabled>Copy</button>
+              <button id="kex-offer-save" class="secondary-button" disabled>Save file</button>
+              <span id="kex-offer-note" class="field-note">The private key stays in the agent.</span>
             </div>
-            <dl id="mixin-record" class="record-list"></dl>
           </article>
-          <article class="panel detail-panel">
-            <div class="panel-heading"><div><p class="eyebrow">How it works</p><h3>In three steps</h3></div></div>
-            <ol class="steps">
-              <li><strong>Collect.</strong> The processor's built-in noise source produces random bits. Nothing is read from the internet or the operating system.</li>
-              <li><strong>Check.</strong> Each block passes repetition and proportion tests. A failure stops key generation until the source recovers.</li>
-              <li><strong>Generate.</strong> The FIPS 140-3 validated generator turns checked bits into keys and signatures. Raw random bits are never shown or exported.</li>
-            </ol>
-            <details class="details">
-              <summary>Technical details</summary>
-              <dl id="entropy-specs" class="record-list"></dl>
-            </details>
+          <article class="panel">
+            <div class="panel-heading">
+              <h3>2 · Enter the reply</h3>
+              <button id="kex-finish" class="primary-button" disabled>Derive secret</button>
+            </div>
+            <textarea id="kex-answer-in" class="kex-text" rows="5" spellcheck="false" aria-label="Ciphertext message" placeholder="Paste the ciphertext message from the other computer."></textarea>
+            <div class="kex-actions">
+              <button id="kex-answer-open" class="secondary-button">Open file</button>
+            </div>
           </article>
         </div>
+
+        <div id="kex-respond" class="content-grid kex-steps hidden">
+          <article class="panel">
+            <div class="panel-heading">
+              <h3>1 · Enter the public key</h3>
+              <button id="kex-reply" class="primary-button">Create reply</button>
+            </div>
+            <textarea id="kex-offer-in" class="kex-text" rows="5" spellcheck="false" aria-label="Public-key message" placeholder="Paste the public-key message from the other computer."></textarea>
+            <div class="kex-actions">
+              <button id="kex-offer-open" class="secondary-button">Open file</button>
+            </div>
+          </article>
+          <article class="panel">
+            <div class="panel-heading"><h3>2 · Send the reply</h3></div>
+            <textarea id="kex-answer-out" class="kex-text" rows="5" readonly spellcheck="false" aria-label="Ciphertext message" placeholder="The ciphertext message appears here."></textarea>
+            <div class="kex-actions">
+              <button id="kex-answer-copy" class="secondary-button" disabled>Copy</button>
+              <button id="kex-answer-save" class="secondary-button" disabled>Save file</button>
+              <span id="kex-answer-note" class="field-note"></span>
+            </div>
+          </article>
+        </div>
+
+        <div class="metric-grid three">
+          <article class="metric-card">
+            <span class="metric-label">Confirmation code</span>
+            <strong id="kex-code">—</strong>
+            <small>Must be equal on both computers</small>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">Shared secret</span>
+            <strong id="kex-secret">—</strong>
+            <small>Derived on this computer, never shown or sent</small>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">Time</span>
+            <strong id="kex-time">—</strong>
+            <small>Agent operation on this computer</small>
+          </article>
+        </div>
+        <input id="kex-file" type="file" accept=".txt,text/plain" class="hidden" aria-hidden="true" tabindex="-1">
+        <p class="field-note">ML-KEM-768 (FIPS 203) runs beside the FIPS 140-3 boundary of certificate #4718. ML-KEM does not identify the other party: equal codes show that neither message was replaced.</p>
       </section>
     </main>
   </div>

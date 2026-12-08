@@ -80,7 +80,7 @@ def test_wix_package_carries_branding_upgrade_and_ui():
 
 def test_release_builder_wires_branding_signing_and_checksums():
     text = (WINDOWS / "build-release.ps1").read_text(encoding="utf-8")
-    assert '$Version = "1.3.0"' in text
+    assert '$Version = "1.4.0"' in text
     assert "--version 5.0.2" in text and "$WixMajor -ne 5" in text
     for wf in ("release.yml", "desktop-discovery-release.yml"):
         assert "dotnet tool install --global wix --version 5.0.2" in \
@@ -111,6 +111,7 @@ def test_release_workflow_publishes_click_to_run_packages():
     assert (ROOT / "docs" / "windows-quickstart.md").is_file()
     assert (ROOT / "docs" / "macos-quickstart.md").is_file()
     assert (ROOT / "docs" / "release-notes" / "1.3.0.md").is_file()
+    assert (ROOT / "docs" / "release-notes" / "1.4.0.md").is_file()
 
 
 def test_windows_fire_up_uses_records_pipe_and_state_dir():
@@ -235,9 +236,10 @@ def test_stylesheet_uses_palette_and_system_appearance():
     # Readability floor: base type is 15px and labels are not tiny uppercase.
     assert "font-size: 15px" in css
     assert "text-transform: uppercase" not in css.split(".validation-item strong")[0]
-    for state in ("width-10", "width-50", "width-100", "value-good", "value-bad",
-                  "value-warn", "status-dot", "classification", "live-pill.live",
-                  "live-pill.failed", "toast.success", "nav-item.active"):
+    for state in ("value-good", "value-bad", "value-warn", "status-dot",
+                  "classification", "priority.p1", "flow-state.good",
+                  "live-pill.live", "live-pill.failed", "toast.success",
+                  "nav-item.active"):
         assert state in css, f"styles.css lacks the {state} class app.js relies on"
 
 

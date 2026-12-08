@@ -15,7 +15,7 @@ self-test evidence.
 | Component | Status |
 |---|---|
 | qSearch source/cert scan | Full |
-| qSearch system inventory | Native collectors: installed cryptographic libraries, system cryptography policy, certificate stores; unreadable locations are reported as explicit blind spots |
+| qSearch system inventory | Native collectors: installed cryptographic libraries, system cryptography policy, certificate stores read through the Windows certificate API (trust stores as a count with key types; the Personal stores of the computer and the user per certificate, with key length), OpenSSH host keys and `sshd_config` under `%ProgramData%\ssh`, Windows product and version; unreadable locations are reported as explicit blind spots |
 | Veloce agent + SDK + CLI | Builds and runs: named pipe `\\.\pipe\LightRider.PQC.v1` with a protected local ACL, `LoadLibraryExW` restricted search after SHA-256 verification, `BCryptGenRandom` as the Lightrider seed source |
 | Desktop app | Full UI (security dashboard, qSearch, entropy page); portable ZIP and MSI; full-runtime or discovery-only packaging |
 
@@ -176,8 +176,8 @@ step 8 is the acceptance check.
 
 | Delivery | Start |
 |---|---|
-| MSI | Start Menu, `Veloce Desktop`; the UI starts the packaged agent for the signed-in user with EMS disabled |
-| Portable ZIP | Extract and run `Veloce.exe` |
+| MSI | Start Menu, `Veloce Desktop`; a full-runtime package starts the agent at application launch for the signed-in user with EMS disabled |
+| Portable ZIP | Extract and run `Veloce.exe`; same agent start as the MSI |
 | Runtime bundle | `powershell -ExecutionPolicy Bypass -File installer\veloce-fire-up.ps1`; `-Stop` stops the recorded agent |
 
 The launcher writes `%LOCALAPPDATA%\Lightrider\Veloce\agent.json`, starts

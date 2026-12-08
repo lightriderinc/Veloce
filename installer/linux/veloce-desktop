@@ -1,0 +1,11 @@
+#!/bin/bash
+# Start the Veloce Desktop interface from an extracted release bundle.
+# The agent is started separately with bin/veloce-fire-up.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+command -v python3 >/dev/null 2>&1 || {
+    echo "veloce-desktop: Python 3 is required" >&2; exit 1; }
+[ -f "$ROOT/desktop/veloce_desktop.py" ] || {
+    echo "veloce-desktop: missing desktop/veloce_desktop.py" >&2; exit 1; }
+exec python3 "$ROOT/desktop/veloce_desktop.py" "$@"

@@ -49,16 +49,12 @@ pub fn iso_date(epoch: u64) -> String {
 }
 
 fn hostname() -> String {
-    fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "unknown-host".to_string())
+    crate::hostinfo::hostname()
 }
 
 pub fn write_discovery_findings(out: &Path, findings: &[Finding],
-                                mode: &str, version: &str, now: u64) {
+                                version: &str, now: u64) {
     let date = iso_date(now);
-    let coverage = if mode == "system" { "host inventory" }
-                   else { "source code and certificates" };
     let mut w = String::from(DISCOVERY_HEADERS);
     w.push('\n');
     for (i, f) in findings.iter().enumerate() {
@@ -79,8 +75,10 @@ pub fn write_discovery_findings(out: &Path, findings: &[Finding],
             String::new(), // Mission Thread ID: assigned by mission owner
             date.clone(),
             f.provenance.clone(),
-            format!("qSearch {} ({} collector)", version, mode),
-            coverage.to_string(),
+            format!("qSearch {} ({} collector)", version,
+                    if f.collector == "host" { "system" } else { "scan" }),
+            (if f.collector == "host" { "host inventory" }
+             else { "source code and certificates" }).to_string(),
             f.asset.clone(),
             "Internal".to_string(),
             f.detail.clone(),

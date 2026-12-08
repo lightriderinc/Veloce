@@ -46,6 +46,7 @@ fi
 python3 - "$CONFIG" "$SOCKET" "$fips_lib" "$fips_record" \
     "$pqc_lib" "$pqc_record" "$ENTROPY_SOURCE" <<'PY'
 import json
+import os
 import sys
 
 (out, socket, fips_lib, fips_record, pqc_lib, pqc_record,
@@ -62,6 +63,17 @@ config = {
             "interval_s": 60, "bytes": 64, "entropy_mixin": "off"},
     "entropy": {"source": entropy_source},
 }
+# Lightrider EMS API key for the cloud entropy mix-in: taken from
+# VELOCE_EMS_API_KEY, otherwise kept from the existing configuration.
+api_key = os.environ.get("VELOCE_EMS_API_KEY", "").strip()
+if not api_key:
+    try:
+        with open(out, encoding="utf-8") as handle:
+            api_key = str(json.load(handle).get("ems", {}).get("api_key", ""))
+    except (OSError, ValueError, AttributeError):
+        api_key = ""
+if api_key:
+    config["ems"]["api_key"] = api_key
 with open(out, "w", encoding="utf-8") as handle:
     json.dump(config, handle, indent=2)
 PY

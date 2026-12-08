@@ -68,8 +68,8 @@ Reports written to the output directory:
 | `workbook-scanning-log.csv` | one row for sheet "Scanning Log" |
 | `findings.json` | canonical findings (pretty-printed) |
 | `findings.csv` | flat findings table |
-| `cbom.cdx.json` | CycloneDX 1.6 CBOM |
-| `m2302-inventory.json` | OMB M-23-02 inventory fields |
+| `cbom.cdx.json` | CycloneDX 1.6 CBOM, validated against the official schema (`docs/cbom-interoperability.md`) |
+| `m2302-inventory.json`, `m2302-inventory.csv` | OMB M-23-02 Section II inventory items, per the CISA strategy for automated discovery and inventory tools (`docs/cisa-acdi-alignment.md`) |
 | `qsearch-run.log` | runtime detail for this run |
 
 Merge the agent's runtime validation records into a scan with
@@ -101,8 +101,9 @@ The manual two-host ML-DSA/ML-KEM interoperability procedure is in
 
 ## Desktop UI (Windows and macOS)
 
-Veloce Desktop provides a click-to-scan qSearch interface and a live FIPS/PQC
-validation dashboard in a clean, system-appearance-aware interface built on
+Veloce Desktop provides qSearch (enabled by a Lightrider API key, then run
+automatically, with a CBOM and evaluation view), an ML-KEM-768 key-exchange
+page, and a live FIPS/PQC validation dashboard in a clean, system-appearance-aware interface built on
 the Lightrider gradient palette. Native builders produce a Windows
 executable/ZIP/MSI and a macOS app/DMG. See
 [`docs/desktop-releases.md`](docs/desktop-releases.md) for full-runtime and
