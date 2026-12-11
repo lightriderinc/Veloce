@@ -45,7 +45,7 @@ try:  # imported as desktop.veloce_desktop (tests) ...
     from .veloce_connect.ostask import LEGACY_INTERVALS, MAX_REPEAT, OsScheduler, TaskStatus
     from .veloce_connect.records import build_records
     from .veloce_connect.secrets import SecretStore, resolve as resolve_secret
-    from .veloce_connect import tlsprobe
+    from .veloce_connect import signing, tlsprobe
     from .veloce_connect.sinks.cbom_file import CbomFileSink
     from .veloce_connect.sinks.r2 import R2Sink
     from .veloce_connect.sinks.sentinel import CLOUDS as SENTINEL_CLOUDS, SentinelSink
@@ -60,7 +60,7 @@ except ImportError:  # ... or run as a script / PyInstaller entry point
     from veloce_connect.ostask import LEGACY_INTERVALS, MAX_REPEAT, OsScheduler, TaskStatus
     from veloce_connect.records import build_records
     from veloce_connect.secrets import SecretStore, resolve as resolve_secret
-    from veloce_connect import tlsprobe
+    from veloce_connect import signing, tlsprobe
     from veloce_connect.sinks.cbom_file import CbomFileSink
     from veloce_connect.sinks.r2 import R2Sink
     from veloce_connect.sinks.sentinel import CLOUDS as SENTINEL_CLOUDS, SentinelSink
@@ -110,7 +110,8 @@ HISTORY_RUNS = 200
 TREND_POINTS = 30
 MAX_UI_CHANGES = 50
 SCAN_LOCK_MAX_AGE = 6 * 3600
-EXTRA_REPORT_FILES = ("scan-summary.txt", "changes.json", "cbom.qsearch.cdx.json", "tls-check.json")
+EXTRA_REPORT_FILES = ("scan-summary.txt", "changes.json", "cbom.qsearch.cdx.json", "tls-check.json",
+                      "signature-check.json")
 TRIGGER_LABELS = {
     "scheduled": "schedule (background task)", "schedule": "schedule (Veloce open)",
     "first": "first scan",
@@ -646,6 +647,9 @@ def load_report(report_dir: Path, exclude_dirs: Sequence[str] = ()) -> Dict[str,
             "serial_number": str(cbom.get("serialNumber", "")),
             # Rebuilt by Veloce Desktop: only for a qSearch before 1.4.
             "enriched": (report_dir / "cbom.qsearch.cdx.json").is_file(),
+            # Written when the report was made (signers and their self-check,
+            # or why it is not signed); an older report: who signed it.
+            "signature": _read_json(report_dir / "signature-check.json") or signing.describe(cbom),
         },
         "m2302_entries": len(inventory.get("entries", []) or []),
         "outputs": [name for name in REPORT_FILES + EXTRA_REPORT_FILES
@@ -846,8 +850,19 @@ def tls_summary_text(results: Sequence[Dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def signature_text(signature: Optional[Dict[str, Any]]) -> str:
+    """One line on the CBOM signature."""
+    if not signature:
+        return ""
+    if not signature.get("signed"):
+        return f"Not signed: {signature.get('reason') or 'no signing key'}"
+    keys = ", ".join(f"{s.get('algorithm')} key {s.get('key_id')}" for s in signature.get("signers", []))
+    return f"Signed by this computer: {keys}"
+
+
 def scan_summary_text(run: Run, diff: Dict[str, Any], trigger: str,
-                      folder: str, skipped: Sequence[str] = (), cbom_rebuilt: bool = False) -> str:
+                      folder: str, skipped: Sequence[str] = (), cbom_rebuilt: bool = False,
+                      signature: Optional[Dict[str, Any]] = None) -> str:
     """scan-summary.txt: the dated, human-readable front page of a report."""
     s = run.summary()
     lines = [
@@ -898,14 +913,21 @@ def scan_summary_text(run: Run, diff: Dict[str, Any], trigger: str,
         "Files",
         "  scan-summary.txt        this page",
         "  cbom.cdx.json           CycloneDX 1.6 CBOM"
-        + (" (rebuilt by Veloce Desktop from the findings)" if cbom_rebuilt else " (written by qSearch)"),
-    ] + (["  cbom.qsearch.cdx.json   the CBOM as this older qSearch wrote it"] if cbom_rebuilt else []) + [
+        + (" (rebuilt by Veloce Desktop from the findings)" if cbom_rebuilt else " (written by qSearch)")
+        + (", signed" if (signature or {}).get("signed") else ""),
+    ] + (["  cbom.qsearch.cdx.json   the CBOM as this older qSearch wrote it"] if cbom_rebuilt else []) + (
+        ["  signature-check.json    who signed the CBOM, and the check after signing"] if signature else []) + [
         "  changes.json            changes since the previous scan",
         "  findings.json           every finding (canonical)",
         "  m2302-inventory.json/.csv  OMB M-23-02 inventory items",
         "  evaluation.json, findings.csv, workbook-*.csv, executive-summary.txt, qsearch-run.log",
         "",
     ]
+    if signature:
+        lines[-1:-1] = ["", "CBOM signature", "  " + signature_text(signature)]
+        if signature.get("signed"):
+            lines[-1:-1] = ["  Check a copy: veloce_desktop.py --verify-cbom cbom.cdx.json "
+                            "(or python signing.py cbom.cdx.json)"]
     return "\n".join(lines)
 
 
@@ -1152,6 +1174,48 @@ class DesktopService:
     def automatic_report_dir(self) -> Path:
         """The single report folder earlier versions rewrote on every run."""
         return self.report_root() / "automatic"
+
+    # ------------------------------------------------------ CBOM signing
+
+    def _key_store(self):
+        """This computer's CBOM signing keys: Windows key storage (tests set
+        key_store_factory)."""
+        factory = getattr(self, "key_store_factory", None)
+        if factory is not None:
+            return factory()
+        return signing.WindowsKeyStore() if os.name == "nt" else None
+
+    def _sign_cbom(self, cbom: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Sign with ML-DSA-65 and ECDSA P-256 (JSF); verify the result before
+        it is published. A CBOM that cannot be signed is kept unsigned with
+        the reason: the scan never fails for it."""
+        if os.environ.get("VELOCE_CBOM_SIGNING") == "0" and getattr(self, "key_store_factory", None) is None:
+            return cbom, {"signed": False, "reason": "signing turned off (VELOCE_CBOM_SIGNING=0)"}
+        store = self._key_store()
+        if store is None:
+            return cbom, {"signed": False, "reason": "CBOM signing uses Windows key storage, "
+                                                    "not available on this system"}
+        try:
+            loaded = store.load()
+            if not loaded.keys:
+                return cbom, {"signed": False, "reason": "; ".join(loaded.problems) or "no signing key"}
+            signed = signing.sign_cbom(cbom, loaded.keys)
+        except Exception as exc:  # key storage boundary: the scan goes on unsigned
+            return cbom, {"signed": False, "reason": f"signing failed: {exc}"}
+        finally:
+            store.close()
+        checks = signing.verify_cbom(signed)
+        if any(c.valid is False for c in checks):
+            bad = "; ".join(f"{c.name}: {c.detail}" for c in checks if c.valid is False)
+            return cbom, {"signed": False, "reason": f"the signature did not verify, CBOM left unsigned ({bad})"}
+        return signed, {
+            "signed": True,
+            "format": "JSF (CycloneDX 1.6 signature), RFC 8785 canonical JSON",
+            "signers": [c.to_dict() for c in checks],
+            "key_store": loaded.keys[0].store,
+            "problems": loaded.problems,
+            "checked_unix": int(time.time()),
+        }
 
     def _reports_index_path(self) -> Path:
         return _user_state_dir() / "reports.json"
@@ -1903,6 +1967,11 @@ class DesktopService:
                 if original.is_file():
                     os.replace(original, staging / "cbom.qsearch.cdx.json")
                 original.write_text(json.dumps(cbom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            # Signed last: nothing changes the CBOM after this.
+            cbom, signature = self._sign_cbom(cbom)
+            if signature["signed"]:
+                original.write_text(json.dumps(cbom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            (staging / "signature-check.json").write_text(json.dumps(signature, indent=2) + "\n", encoding="utf-8")
             history = self._history()
             previous_id = history.latest_id()
             try:
@@ -1918,7 +1987,8 @@ class DesktopService:
                 json.dumps(diff, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             (staging / "scan-summary.txt").write_text(
                 scan_summary_text(run, diff, trigger, final.name, skipped,
-                                  cbom_rebuilt=(staging / "cbom.qsearch.cdx.json").is_file())
+                                  cbom_rebuilt=(staging / "cbom.qsearch.cdx.json").is_file(),
+                                  signature=signature)
                 + tls_summary_text(tls_results), encoding="utf-8")
             staging.rename(final)
         except Exception:
@@ -2932,7 +3002,12 @@ def main() -> int:
                              "deliveries, then exit (used by the scan schedule)")
     parser.add_argument("--force", action="store_true",
                         help="with --scan-once: scan even if a scan finished recently")
+    parser.add_argument("--verify-cbom", metavar="FILE",
+                        help="check the signatures of a CBOM Veloce signed, then exit "
+                             "(0 valid, 1 invalid or unsigned, 3 not checkable here)")
     args = parser.parse_args()
+    if args.verify_cbom:
+        return signing.main([args.verify_cbom])
     if args.scan_once:
         return DesktopService("scheduled").scan_once(force=args.force)
 

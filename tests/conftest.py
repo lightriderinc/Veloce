@@ -26,6 +26,9 @@ def _no_background_task(monkeypatch):
     Task Scheduler, systemd, launchd). Tests never do that on the machine
     running them; schedule tests that check the task use a fake runner."""
     monkeypatch.setenv("VELOCE_BACKGROUND_TASK", "0")
+    # Nor create CBOM signing keys in the Windows key storage of the person
+    # running them: signing tests use a fake key store.
+    monkeypatch.setenv("VELOCE_CBOM_SIGNING", "0")
 
 
 def _fips_lib():

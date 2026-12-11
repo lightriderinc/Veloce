@@ -491,7 +491,16 @@ function renderReport(result) {
   setText("pqc-count", counts.pqc_ready || 0);
 
   const cbom = result.cbom || {};
-  setText("cbom-note", `${counts.assets || 0} assets · ${cbom.format || "CycloneDX"} ${cbom.spec_version || ""}`.trim());
+  const sig = cbom.signature || {};
+  setText("cbom-note", `${counts.assets || 0} assets · ${cbom.format || "CycloneDX"} ${cbom.spec_version || ""}`.trim()
+    + (sig.signed ? " · Signed" : ""));
+  // Who signed this CBOM (key IDs to compare on the receiving side), or why not.
+  const sigNote = byId("cbom-signature");
+  sigNote.classList.toggle("hidden", !sig.signed && !sig.reason);
+  sigNote.textContent = sig.signed
+    ? "Signed by this computer (keys kept by Windows): " +
+      (sig.signers || []).map((s) => `${s.algorithm} key ${s.key_id}` + (s.valid === false ? " (INVALID)" : "")).join(" · ")
+    : `Not signed: ${sig.reason || ""}`;
   const cbomBody = byId("cbom-body");
   cbomBody.replaceChildren();
   (result.assets || []).forEach((asset) => {

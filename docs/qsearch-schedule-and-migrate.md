@@ -103,6 +103,23 @@ The app finds `qsearch.exe` in `C:\Program Files\Veloce\_internal\bin`. If it is
 
 qSearch asks Windows which algorithms are registered with CNG (`BCryptEnumAlgorithms`, and a direct probe of ML-KEM, ML-DSA and SLH-DSA), which key storage providers are installed (software, TPM, smart card, HSM drivers), and which TLS key-exchange groups Schannel offers (`Get-TlsEccCurve`). Windows TLS is reported quantum-vulnerable until an ML-KEM hybrid group (`x25519_mlkem768`) is enabled. The qSearch page then shows how to enable it. On the page, the registered algorithms are one row per status; the findings and the CBOM keep each algorithm.
 
+## Signed CBOMs
+
+Every CBOM Veloce Desktop writes (the report folder's `cbom.cdx.json`, and so every copy Migrate sends) is signed by this computer, twice:
+
+| Signature | Algorithm in the CBOM | Why |
+|---|---|---|
+| **ML-DSA-65** (FIPS 204) | `urn:oid:2.16.840.1.101.3.4.3.18` | Post-quantum: stays trustworthy when RSA and ECDSA no longer are. |
+| **ECDSA P-256** with SHA-256 | `ES256` | Today's JSF and CycloneDX tools can check it. |
+
+* **Format.** CycloneDX 1.6 `signature` (JSON Signature Format, multiple signatures): `{"signers": [ ... ]}`. Each signer signs the RFC 8785 canonical JSON of the whole CBOM, in which `signature` holds only that signer without its `value`. The ECDSA public key is in the signer (`publicKey`, JWK); JSF has no key type for ML-DSA, so its public key is in `metadata.properties` (`veloce:signing:ml-dsa-65:public-key`), inside the signed content. A signed CBOM still passes the strict CycloneDX 1.6 schema.
+* **Keys.** Created on the first scan in the Microsoft Software Key Storage Provider for the signed-in user (`Lightrider Veloce CBOM signing ML-DSA-65`, `... ECDSA P-256`). Windows keeps them; they cannot be exported. Background scans use the same keys.
+* **Key ID.** The first 32 hex digits of SHA-256 over the public key. The qSearch page shows both key IDs under *Cryptographic assets (CBOM)*, and `scan-summary.txt` and `signature-check.json` record them. Whoever receives a CBOM compares its key IDs with these: a valid signature proves the CBOM was not changed; the matching key ID proves which computer made it.
+* **Check after signing.** Veloce verifies the signatures before it publishes the report. A CBOM that cannot be signed, or whose signature does not verify, is kept unsigned; the page and `signature-check.json` say why. The scan never fails because of signing.
+* **Where ML-DSA is missing.** A Windows without post-quantum CNG signs with ECDSA P-256 only and says so. Linux and macOS do not sign yet.
+* **Checking a CBOM.** `Veloce.exe --verify-cbom cbom.cdx.json` (from source: `py desktop\veloce_desktop.py --verify-cbom cbom.cdx.json`), or on any computer with Python and the `cryptography` package (version 47 or later for ML-DSA): `python signing.py cbom.cdx.json` with `desktop/veloce_connect/signing.py`, which has no other Veloce dependency. Exit code 0: every signature valid; 1: invalid or not signed; 3: a signature could not be checked there.
+* `VELOCE_CBOM_SIGNING=0` turns signing off (the test suite sets it).
+
 ## Known limits
 
 * Background scans need a signed-in user. Scans with everyone signed out are next.

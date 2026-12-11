@@ -443,6 +443,42 @@ def test_missed_scan_catches_up_ten_minutes_after_wake(desktop, project, monkeyp
     assert "skipped: a scan ran while waiting" in (desktop.state_dir / "logs" / "scheduled-scan.log").read_text()
 
 
+@needs_qsearch
+def test_every_cbom_is_signed_by_this_computer(desktop, project):
+    from test_cbom_signing import FakeNcrypt
+    from desktop.veloce_connect import signing
+    pytest.importorskip("cryptography.hazmat.primitives.asymmetric.mldsa")
+    api = FakeNcrypt()
+    desktop.key_store_factory = lambda: signing.WindowsKeyStore(api)
+    veloce_desktop._write_private_json(desktop._settings_path(), {"watch_folders": [str(project)]})
+    _activate(desktop)
+    _scan(desktop)
+    report = desktop.latest_report_dir()
+    cbom = json.loads((report / "cbom.cdx.json").read_text(encoding="utf-8"))
+    assert [c.valid for c in signing.verify_cbom(cbom)] == [True, True]
+    assert validate(cbom)[0] == "valid"
+    check = json.loads((report / "signature-check.json").read_text())
+    assert check["signed"] and [s["algorithm"] for s in check["signers"]] == ["ML-DSA-65", "ECDSA P-256"]
+    assert all(s["valid"] for s in check["signers"])
+    assert "Signed by this computer: ML-DSA-65 key" in (report / "scan-summary.txt").read_text()
+    assert desktop.discovery_result["cbom"]["signature"]["signed"]
+    assert signing.main([str(report / "cbom.cdx.json")]) == 0
+    # The same keys sign the next scan.
+    veloce_desktop.time.sleep(1.05)
+    _scan(desktop)
+    again = json.loads((desktop.latest_report_dir() / "signature-check.json").read_text())
+    assert [s["key_id"] for s in again["signers"]] == [s["key_id"] for s in check["signers"]]
+    # No key storage (Linux, macOS today): the scan goes on, unsigned, and says why.
+    desktop.key_store_factory = lambda: None
+    veloce_desktop.time.sleep(1.05)
+    _scan(desktop)
+    report = desktop.latest_report_dir()
+    assert "signature" not in json.loads((report / "cbom.cdx.json").read_text(encoding="utf-8"))
+    assert "Not signed: CBOM signing uses Windows key storage" in (report / "scan-summary.txt").read_text()
+    assert desktop.discovery_result["cbom"]["signature"] == {
+        "signed": False, "reason": "CBOM signing uses Windows key storage, not available on this system"}
+
+
 # ------------------------------------------------------------ Migrate
 
 def test_integration_settings_validation_and_secret_handling(desktop, tmp_path):
