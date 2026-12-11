@@ -70,6 +70,7 @@ struct Stats {
     // name every algorithm they found and would be counted again.
     skipped_report_dirs: u64,
     skipped_user_dirs: u64, // folders the client chose to skip (--skip)
+    skipped_self_dirs: u64, // Veloce's own code, packages and installs
     skipped_own_files: u64,
     // Algorithm names found only in comments or documentation.
     mentions: u64,
@@ -469,6 +470,7 @@ fn write_run_log(
     ));
     log.push_str(&format!("skipped_report_folders: {}\n", stats.skipped_report_dirs));
     log.push_str(&format!("skipped_chosen_folders: {}\n", stats.skipped_user_dirs));
+    log.push_str(&format!("skipped_veloce_folders: {}\n", stats.skipped_self_dirs));
     log.push_str(&format!("skipped_veloce_outputs: {}\n", stats.skipped_own_files));
     log.push_str(&format!("mentions_in_comments_or_docs: {}\n", stats.mentions));
     log.push_str(&format!("findings_total: {}\n", findings.len()));
@@ -525,7 +527,40 @@ fn is_skipped(dir: &Path) -> bool {
     skip.iter().any(|s| key.starts_with(s))
 }
 
+// Veloce's own folders: its source (the pattern list and test fixtures
+// name every algorithm), a qsearch crate, an installed or unpacked
+// package. Like an antivirus and its signature files, qSearch does not
+// report itself. Only folders found below a scan root: a root the client
+// chose is always scanned.
+fn is_veloce_folder(dir: &Path, names: &[String]) -> bool {
+    let has = |n: &str| names.iter().any(|x| x == n);
+    if has("qsearch") && has("desktop")
+        && dir.join("qsearch").join("src").join("patterns.rs").is_file()
+        && dir.join("desktop").join("veloce_desktop.py").is_file()
+    {
+        return true;
+    }
+    if has("cargo.toml") && has("src") && dir.join("src").join("patterns.rs").is_file() {
+        if let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) {
+            if manifest.lines().any(|l| l.replace(' ', "") == "name=\"qsearch\"") {
+                return true;
+            }
+        }
+    }
+    (has("veloce.exe") && (has("_internal") || has("qsearch.exe")))
+        || (has("bin") && dir.join("bin").join("qsearch.exe").is_file() && dir.join("bin").join("veloce.exe").is_file())
+}
+
 fn walk(dir: &Path, stats: &mut Stats, f: &mut impl FnMut(&Path, &mut Stats)) {
+    // A root that is itself a Veloce folder was chosen on purpose: scan all of it.
+    let names: Vec<String> = fs::read_dir(dir)
+        .map(|e| e.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect())
+        .unwrap_or_default();
+    let self_skip = !is_veloce_folder(dir, &names);
+    walk_at(dir, stats, f, true, self_skip);
+}
+
+fn walk_at(dir: &Path, stats: &mut Stats, f: &mut impl FnMut(&Path, &mut Stats), root: bool, self_skip: bool) {
     if is_skipped(dir) {
         stats.skipped_user_dirs += 1;
         return;
@@ -542,6 +577,14 @@ fn walk(dir: &Path, stats: &mut Stats, f: &mut impl FnMut(&Path, &mut Stats)) {
         stats.skipped_report_dirs += 1;
         return;
     }
+    if !root && self_skip {
+        let names: Vec<String> =
+            entries.iter().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect();
+        if is_veloce_folder(dir, &names) {
+            stats.skipped_self_dirs += 1;
+            return;
+        }
+    }
     for entry in entries {
         let kind = match entry.file_type() {
             Ok(k) => k,
@@ -556,7 +599,7 @@ fn walk(dir: &Path, stats: &mut Stats, f: &mut impl FnMut(&Path, &mut Stats)) {
             if SKIP_DIRS.contains(&name.as_str()) {
                 continue;
             }
-            walk(&path, stats, f);
+            walk_at(&path, stats, f, false, self_skip);
         } else if kind.is_file() {
             if is_own_output(&entry.file_name().to_string_lossy()) {
                 stats.skipped_own_files += 1;

@@ -292,7 +292,7 @@ function renderLicense(license) {
   setText("license-detail", [`Key ${license.key_hint}`, checked].filter(Boolean).join(" · "));
 }
 
-function renderFolders(folders, skipped = []) {
+function renderFolders(folders, skipped = [], auto = null) {
   const list = byId("watch-folders");
   list.replaceChildren();
   const host = document.createElement("li");
@@ -320,6 +320,20 @@ function renderFolders(folders, skipped = []) {
     item.append(path, end);
     list.append(item);
   });
+  // Skipped by qSearch itself: Veloce's own folders and earlier reports.
+  const item = document.createElement("li");
+  item.className = "auto-skip";
+  const label = document.createElement("span"); label.className = "folder-path auto-skip-label";
+  const title = document.createElement("span"); title.textContent = "Veloce's own folders and earlier reports";
+  const detail = document.createElement("small");
+  const parts = [];
+  if (auto && auto.veloce) parts.push(`${auto.veloce} Veloce folder${auto.veloce === 1 ? "" : "s"}`);
+  if (auto && auto.reports) parts.push(`${auto.reports} report folder${auto.reports === 1 ? "" : "s"}`);
+  detail.textContent = parts.length ? `Last scan: ${parts.join(", ")}` : "";
+  label.append(title, detail);
+  const tag = document.createElement("span"); tag.className = "flow-state off"; tag.textContent = "Skipped automatically";
+  item.append(label, tag);
+  list.append(item);
 }
 
 function renderDiscovery(discovery, result, available) {
@@ -497,7 +511,8 @@ async function refreshOverview() {
     const overview = await api("/api/qsearch/overview");
     renderLicense(overview.license);
     if (overview.license.qsearch_enabled) {
-      renderFolders(overview.watch_folders || [], overview.skip_folders || []);
+      renderFolders(overview.watch_folders || [], overview.skip_folders || [],
+                    overview.result && overview.result.skipped);
       renderSchedule(overview.schedule);
       renderEndpoints(overview.tls);
       renderDiscovery(overview.discovery, overview.result, overview.qsearch_available);
@@ -880,6 +895,7 @@ function renderChanges(changes, result) {
   setText("changes-readiness", signed(changes.readiness_delta, " pts"));
   setValueState("changes-readiness", changes.readiness_delta > 0 ? "good" : (changes.readiness_delta < 0 ? "bad" : ""));
   sparkline(byId("changes-trend"), changes.trend || []);
+  byId("changes-scanner").classList.toggle("hidden", !changes.scanner_changed);
 
   const classes = {};
   ((result && result.assets) || []).forEach((a) => { classes[a.name] = a.classification; });

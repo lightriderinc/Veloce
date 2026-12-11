@@ -156,6 +156,11 @@ class History:
         previous_index = self.load_index(previous_id) if previous_id else None
         previous_summary = self.load_summary(previous_id) if previous_id else None
         diff = compute_diff(run, previous_id, previous_index, previous_summary)
+        # qSearch itself changed between the two scans (another build): some
+        # new or resolved findings come from its rules, not from the computer.
+        before = (previous_summary or {}).get("scanner_sha256")
+        now = (extra or {}).get("scanner_sha256")
+        diff["scanner_changed"] = bool(before and now and before != now)
 
         run_dir = self.runs_dir / run.scan_id
         run_dir.mkdir(parents=True, exist_ok=True)

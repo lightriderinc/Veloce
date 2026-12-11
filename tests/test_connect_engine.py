@@ -453,3 +453,14 @@ def test_the_first_scan_after_the_id_change_is_not_a_flood(tmp_path):
     (run_dir / "summary.json").write_text(json.dumps(summary))
     diff = history.record(load_run(write_report(tmp_path / "r2", fs, generated=2000), host="h"))
     assert (diff["new_findings"], diff["resolved_findings"]) == (0, 0)
+
+
+def test_a_new_qsearch_build_is_flagged_in_the_changes(tmp_path):
+    from desktop.veloce_connect.history import History
+    history = History(tmp_path / "h", retention=10)
+    fs = [finding("C:\\p\\a.c", "RSA", line=3)]
+    history.record(load_run(write_report(tmp_path / "r1", fs, generated=1000), host="h"), extra={"scanner_sha256": "aa"})
+    same = history.record(load_run(write_report(tmp_path / "r2", fs, generated=2000), host="h"), extra={"scanner_sha256": "aa"})
+    newer = history.record(load_run(write_report(tmp_path / "r3", fs, generated=3000), host="h"), extra={"scanner_sha256": "bb"})
+    unknown = history.record(load_run(write_report(tmp_path / "r4", fs, generated=4000), host="h"))
+    assert (same["scanner_changed"], newer["scanner_changed"], unknown["scanner_changed"]) == (False, True, False)

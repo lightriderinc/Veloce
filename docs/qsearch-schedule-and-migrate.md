@@ -7,6 +7,7 @@ Everything below lives on the **qSearch** page of Veloce Desktop.
 | **Scan schedule** (next to Scan scope) | On/off switch and **Scan every** N minutes, hours, days or weeks (15 minutes to 366 days, default 24 hours). Saving the schedule also registers a background task, so scans run while Veloce Desktop is closed: on Windows Task Scheduler task `\Lightrider\Veloce qSearch`, on Linux a systemd user timer, on macOS a launchd agent. Shows the background task, the last scan and the next scan. Until a schedule is saved, the default runs only while Veloce is open. |
 | **Dated reports** | Every scan writes its own folder: `Documents\Veloce Reports\qsearch-YYYYMMDD-HHMMSS\`. The newest 10 are kept (set `keep_reports` in `desktop.json` to change this). |
 | **What changed since the last scan** (below the metric cards) | New and resolved findings, the change in readiness, algorithms that appeared or disappeared, the newest findings with their file and line, and a readiness trend over the last 30 scans. |
+| **Skipped automatically** (in Scan scope) | qSearch skips Veloce's own folders without any setting: a source copy (`qsearch/src/patterns.rs` and `desktop/veloce_desktop.py`), a `qsearch` crate, an unpacked package (`bin/qsearch.exe` with `bin/veloce.exe`) and an install (`Veloce.exe` with `_internal`), plus earlier report folders. A folder chosen as a scan root is always scanned whole. `qsearch-run.log` counts them (`skipped_veloce_folders`). |
 | **Skip folder** (in Scan scope) | Folders inside the scope that are not scanned: copies of a project, vendored code, test data. Passed to qSearch as `--skip`; with a qSearch before 1.4 the app leaves their findings out instead. |
 | **Reports kept** (in Scan schedule) | How many dated report folders to keep (2 to 500, default 10), with the size of the latest report and the total. |
 | **External endpoints (TLS)** (below Scan scope) | Checks whether listed servers agree to post-quantum key exchange; see below. |
@@ -24,6 +25,8 @@ Everything below lives on the **qSearch** page of Veloce Desktop.
 | `findings.json`, `evaluation.json`, `findings.csv`, `m2302-inventory.json`, `workbook-*.csv`, `executive-summary.txt`, `qsearch-run.log` | qSearch output, unchanged |
 
 **qSearch skips** earlier qSearch report folders (a folder holding three or more report file names) and Veloce's own output files (the SonarQube report and CBOM exports), which name every algorithm; `qsearch-run.log` counts them. Without this, a scan of `C:\` counts every earlier report again. Veloce Desktop applies the same rule to the findings of an older qSearch; the "All findings" tag shows how many it left out.
+
+**A new qSearch build is flagged.** Each scan records a fingerprint (SHA-256) of the `qsearch` executable. When it differs from the previous scan's, What changed says so: some new or resolved findings then come from new detection rules, not from the computer.
 
 **Moved code is not new.** A finding in a source file is identified by the file, the algorithm and the text of its line, not by the line number: inserting lines above it does not make it "new" in What changed; editing the line does. The first scan after this change is compared by file and line, once.
 

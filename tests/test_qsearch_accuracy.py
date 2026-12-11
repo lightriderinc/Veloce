@@ -128,3 +128,44 @@ def test_skip_folders_and_private_keys(tmp_path):
             if (c.get("cryptoProperties") or {}).get("relatedCryptoMaterialProperties", {}).get("type") == "private-key"}
     assert keys == {"RSA private key (server.key)": "RSA", "EC private key (ec.pem)": "EC"}   # not scanner.rs
     assert not any(f["asset"].endswith("scanner.rs") and f["cryptographic_service"] == "key material at rest" for f in found)
+
+
+def test_veloce_skips_its_own_folders_automatically(tmp_path):
+    """Veloce's source, a qsearch crate, an unpacked package and an install
+    are skipped without any setting; a Veloce folder chosen as the root is
+    scanned whole."""
+    root = tmp_path / "C"
+    repo = root / "Downloads" / "veloce-1.4"
+    (repo / "qsearch" / "src").mkdir(parents=True)
+    (repo / "desktop").mkdir(parents=True)
+    (repo / "qsearch" / "src" / "patterns.rs").write_text('needle: "DiffieHellman"\n')
+    (repo / "qsearch" / "Cargo.toml").write_text('[package]\nname = "qsearch"\n')
+    (repo / "desktop" / "veloce_desktop.py").write_text("RSA_generate_key(2048)\n")
+    crate = root / "work" / "qsearch-only"
+    (crate / "src").mkdir(parents=True)
+    (crate / "Cargo.toml").write_text('[package]\nname = "qsearch"\nversion = "1.4.0"\n')
+    (crate / "src" / "patterns.rs").write_text('needle: "ECDH_compute_key"\n')
+    package = root / "Downloads" / "veloce-1.3.0-windows-x86_64"
+    (package / "bin").mkdir(parents=True)
+    for name in ("qsearch.exe", "veloce.exe"):
+        (package / "bin" / name).write_bytes(b"MZ")
+    (package / "README.txt").write_text("RSA_generate_key\n")
+    install = root / "Program Files" / "Veloce"
+    (install / "_internal").mkdir(parents=True)
+    (install / "Veloce.exe").write_bytes(b"MZ")
+    (install / "_internal" / "lib.py").write_text("RSA_generate_key(1)\n")
+    other_rust = root / "work" / "other-crate"
+    (other_rust / "src").mkdir(parents=True)
+    (other_rust / "Cargo.toml").write_text('[package]\nname = "other"\n')
+    (other_rust / "src" / "patterns.rs").write_text("RSA_generate_key(1);\n")   # not Veloce: scanned
+    (root / "app").mkdir()
+    (root / "app" / "real.c").write_text("RSA_generate_key(2048, 3, 0, 0);\n")
+
+    found = _scan(root, tmp_path / "out")
+    assets = {Path(f["asset"]).relative_to(root).parts[0:2] for f in found if f["collector"] == "source"}
+    assert assets == {("app", "real.c"), ("work", "other-crate")}
+    assert "skipped_veloce_folders: 4" in (tmp_path / "out" / "qsearch-run.log").read_text()
+    # Chosen on purpose: the whole Veloce folder is scanned.
+    found = _scan(repo, tmp_path / "out2")
+    assert {Path(f["asset"]).name for f in found if f["collector"] == "source"} == {"patterns.rs", "veloce_desktop.py"}
+    assert "skipped_veloce_folders: 0" in (tmp_path / "out2" / "qsearch-run.log").read_text()

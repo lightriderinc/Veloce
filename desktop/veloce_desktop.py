@@ -13,6 +13,7 @@ key check against the Lightrider EMS; with no key stored it makes none.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -627,6 +628,7 @@ def load_report(report_dir: Path, exclude_dirs: Sequence[str] = ()) -> Dict[str,
         } for a in assets[:MAX_UI_ASSETS]],
         "assets_truncated": len(assets) > MAX_UI_ASSETS,
         "hints": hints,
+        "skipped": _skip_counts(report_dir),
         "blind_spots": [
             {"asset": str(b.get("asset", "")),
              "limitation": str(b.get("limitation", ""))} for b in blind],
@@ -731,6 +733,42 @@ def _qsearch_supports(qsearch: Path, option: str) -> bool:
         except (OSError, subprocess.TimeoutExpired):
             _QSEARCH_USAGE[key] = ""
     return option in _QSEARCH_USAGE[key]
+
+
+_SHA256_CACHE: Dict[Tuple[str, float], str] = {}
+
+
+def _file_sha256(path: Path) -> str:
+    """Fingerprint of the qSearch build that ran (cached per file and time)."""
+    try:
+        key = (str(path), path.stat().st_mtime)
+    except OSError:
+        return ""
+    if key not in _SHA256_CACHE:
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as handle:
+                for block in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(block)
+        except OSError:
+            return ""
+        _SHA256_CACHE[key] = digest.hexdigest()
+    return _SHA256_CACHE[key]
+
+
+def _skip_counts(report_dir: Path) -> Dict[str, int]:
+    """What qSearch skipped, from its run log (0 for an older qSearch)."""
+    counts = {"veloce": 0, "reports": 0, "chosen": 0}
+    names = {"skipped_veloce_folders": "veloce", "skipped_report_folders": "reports",
+             "skipped_chosen_folders": "chosen"}
+    try:
+        for line in (report_dir / "qsearch-run.log").read_text(encoding="utf-8", errors="replace").splitlines():
+            key, _, value = line.partition(":")
+            if key.strip() in names and value.strip().isdigit():
+                counts[names[key.strip()]] = int(value.strip())
+    except OSError:
+        pass
+    return counts
 
 
 def _modern_cbom(cbom: Dict[str, Any]) -> bool:
@@ -1148,6 +1186,18 @@ class DesktopService:
         except OSError:
             pass
 
+    def _schedule_base(self) -> int:
+        """What the schedule counts from: the latest report's own time (a
+        scan due 24 hours after the report it made), or a later failed or
+        stopped attempt; a newer run not yet shown counts by its end."""
+        state = self._scan_state()
+        with self.state_lock:
+            generated = int((self.discovery_result or {}).get("generated_unix") or 0)
+            completed = int(self.discovery.get("completed_at") or 0)
+        finished = max(int(state.get("last_completed_unix", 0) or 0), completed)
+        base = generated if generated and finished <= generated + 600 else finished
+        return max(base, int(state.get("last_attempt_unix", 0) or 0))
+
     def _last_run_unix(self) -> int:
         """When the last scan ended: a finished, failed or stopped run of this
         process or of the background task."""
@@ -1427,7 +1477,7 @@ class DesktopService:
             start, now = int(background["start_unix"]), int(time.time())
             next_due = start if now < start else start + ((now - start) // seconds + 1) * seconds
         else:
-            last_run = self._last_run_unix()
+            last_run = self._schedule_base()
             next_due = int(last_run + seconds) if last_run else 0
         schedule.update({
             "next_due_unix": next_due,
@@ -1555,6 +1605,7 @@ class DesktopService:
             "new_algorithms": diff.get("new_algorithms", [])[:40],
             "removed_algorithms": diff.get("removed_algorithms", [])[:40],
             "readiness_delta": diff.get("readiness_delta", 0),
+            "scanner_changed": bool(diff.get("scanner_changed")),
             "new_by_classification": diff.get("new_by_classification", {}),
             "algorithm_changes": diff.get("algorithm_changes", [])[:12],
             "new": diff.get("new", [])[:MAX_UI_CHANGES],
@@ -1600,7 +1651,7 @@ class DesktopService:
         self._load_cached_result()  # the previous report dates the next scan
         schedule = self.scan_schedule()
         background_owns = self._background_owns_schedule()
-        last = self._last_run_unix()
+        last = self._schedule_base()
         with self.state_lock:
             if self.discovery["state"] == "running":
                 # A folder change during a run is picked up by one more run.
@@ -1740,7 +1791,8 @@ class DesktopService:
                 if original.is_file():
                     os.replace(original, staging / "cbom.qsearch.cdx.json")
                 original.write_text(json.dumps(cbom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            diff = self._history().record(run, extra={"trigger": trigger})
+            diff = self._history().record(run, extra={"trigger": trigger,
+                                                     "scanner_sha256": _file_sha256(qsearch)})
             final = self._dated_report_dir(run.generated_unix)
             (staging / "changes.json").write_text(
                 json.dumps(diff, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
