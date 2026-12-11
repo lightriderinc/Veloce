@@ -342,6 +342,107 @@ def test_scan_once_is_the_scheduled_run(desktop, project):
     assert fresh.qsearch_overview()["result"]["output"] == str(report)
 
 
+def test_wake_task_only_when_plugged_in(desktop, monkeypatch):
+    """Waking for scans is a second task with the main task's times: wakes
+    the computer, starts only on AC power, does not catch up itself."""
+    assert desktop._schedule_view()["wake"] is False      # off by default
+    desktop.set_scan_schedule(True, 1, "hours")
+    state = desktop.set_scan_wake(True)
+    assert state["wake"] and state["background"]["wake"] and state["wake_supported"]
+    creates = [c for c in desktop.os_runner.calls if c[:2] == ["schtasks", "/Create"]]
+    main, wake = creates[-2], creates[-1]
+    assert main[3] == ostask.TASK_NAME and wake[3] == ostask.WAKE_TASK_NAME
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    trees = [ET.fromstring(Path(c[c.index("/XML") + 1]).read_text(encoding="utf-16")) for c in (main, wake)]
+    value = lambda tree, tag: tree.find(f".//t:{tag}", ns).text
+    assert [value(t, "WakeToRun") for t in trees] == ["false", "true"]
+    assert [value(t, "DisallowStartIfOnBatteries") for t in trees] == ["false", "true"]
+    assert [value(t, "StartWhenAvailable") for t in trees] == ["true", "false"]
+    assert value(trees[0], "StartBoundary") == value(trees[1], "StartBoundary")
+    # A new interval keeps the wake task; switching wake off deletes it.
+    desktop.set_scan_schedule(True, 2, "hours")
+    assert desktop.os_runner.calls[-1][3] == ostask.WAKE_TASK_NAME
+    state = desktop.set_scan_wake(False)
+    assert not state["wake"] and not state["background"]["wake"]
+    assert ["schtasks", "/Delete", "/TN", ostask.WAKE_TASK_NAME, "/F"] in desktop.os_runner.calls
+    assert desktop.os_runner.calls[-1][3] == ostask.TASK_NAME
+    # launchd and systemd user timers cannot wake the computer.
+    monkeypatch.setattr(veloce_desktop.platform, "system", lambda: "Linux")
+    assert desktop._schedule_view()["wake_supported"] is False
+    with pytest.raises(ValueError, match="Windows only"):
+        desktop.set_scan_wake(True)
+
+
+def test_launch_puts_the_wake_task_back(desktop):
+    desktop.set_scan_schedule(True, 1, "hours")
+    veloce_desktop._write_private_json(desktop._settings_path(), {
+        **veloce_desktop._read_json(desktop._settings_path()), "scan_wake": True})
+    desktop.os_runner.calls.clear()
+    desktop.ensure_background_task()          # wake chosen, wake task missing
+    assert [c[3] for c in desktop.os_runner.calls if c[:2] == ["schtasks", "/Create"]] == [
+        ostask.TASK_NAME, ostask.WAKE_TASK_NAME]
+    desktop.os_runner.calls.clear()
+    desktop.ensure_background_task()          # in place: nothing to do
+    assert not [c for c in desktop.os_runner.calls if c[:2] == ["schtasks", "/Create"]]
+
+
+def test_schedule_gap_is_reported(desktop):
+    veloce_desktop._write_private_json(desktop._settings_path(), {
+        "scan_schedule": {"enabled": True, "every": 1, "unit": "hours"}})
+    now = 1_796_902_274
+    gap = desktop._schedule_gap(now - int(16.2 * 3600), now)      # 00:48 to 17:01
+    assert gap["missed"] == 15 and gap["from_unix"] == now - int(16.2 * 3600)
+    assert "15 scheduled scans missed" in veloce_desktop.gap_text(gap)
+    assert desktop._schedule_gap(now - 70 * 60, now) is None       # a little late: no gap
+    assert desktop._schedule_gap(0, now) is None                   # first scan
+    # The schedule changed after the previous scan: not a gap of the computer.
+    veloce_desktop._write_private_json(desktop._settings_path(), {
+        "scan_schedule": {"enabled": True, "every": 1, "unit": "hours"},
+        "scan_schedule_background": {"registered": True, "changed_unix": now - 3600}})
+    assert desktop._schedule_gap(now - 16 * 3600, now) is None
+    veloce_desktop._write_private_json(desktop._settings_path(), {
+        "scan_schedule": {"enabled": False, "every": 1, "unit": "hours"}})
+    assert desktop._schedule_gap(now - 16 * 3600, now) is None
+
+
+@needs_qsearch
+def test_missed_scan_catches_up_ten_minutes_after_wake(desktop, project, monkeypatch):
+    veloce_desktop._write_private_json(desktop._settings_path(), {
+        "watch_folders": [str(project)], "scan_schedule": {"enabled": True, "every": 1, "unit": "hours"}})
+    _activate(desktop)
+    assert desktop.scan_once() == 0
+    state_path = desktop._scan_state_path()
+
+    def asleep_for(hours):
+        state = veloce_desktop._read_json(state_path)
+        state["last_completed_unix"] = int(veloce_desktop.time.time() - hours * 3600)
+        veloce_desktop._write_private_json(state_path, state)
+
+    waits = []
+
+    def fake_sleep(seconds):
+        waits.append(seconds)
+        view = desktop._schedule_view()                 # the page shows the catch-up time
+        assert view["catch_up_unix"] and view["next_due_unix"] == view["catch_up_unix"]
+
+    monkeypatch.setattr(desktop, "_sleep", fake_sleep)
+    asleep_for(1.05)                                   # on time: no wait
+    assert desktop.scan_once() == 0 and waits == []
+    log_path = desktop.state_dir / "logs" / "scheduled-scan.log"
+    scans = lambda: log_path.read_text().count(" -> ")
+    asleep_for(5)                                      # back after 5 hours: waits, then scans
+    before = scans()
+    assert desktop.scan_once() == 0
+    assert waits == [veloce_desktop.CATCH_UP_DELAY] and scans() == before + 1
+    assert not desktop._catch_up_path().exists() and desktop._schedule_view()["catch_up_unix"] == 0
+    assert "missed while the computer was off or asleep" in log_path.read_text()
+    # Someone pressed Scan now while it waited: no second scan.
+    asleep_for(5)
+    monkeypatch.setattr(desktop, "_sleep", lambda s: asleep_for(0))
+    assert desktop.scan_once() == 0
+    assert "skipped: a scan ran while waiting" in (desktop.state_dir / "logs" / "scheduled-scan.log").read_text()
+
+
 # ------------------------------------------------------------ Migrate
 
 def test_integration_settings_validation_and_secret_handling(desktop, tmp_path):

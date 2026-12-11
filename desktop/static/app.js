@@ -376,6 +376,7 @@ function renderSchedule(schedule) {
   if (schedule.enabled) {
     const due = schedule.next_due_unix * 1000;
     next = !due ? "Soon" : (due <= Date.now() ? "Now" : formatWhen(schedule.next_due_unix));
+    if (schedule.catch_up_unix) next += " (catching up a scan missed while the computer was off or asleep)";
   }
   setText("schedule-next", next);
   // Background task (Windows Task Scheduler, systemd, launchd): scans while
@@ -389,9 +390,16 @@ function renderSchedule(schedule) {
   let lastText = last ? `${formatWhen(last)}${schedule.last_trigger && !schedule.last_outcome ? ` (${TRIGGER_TEXT[schedule.last_trigger] || schedule.last_trigger})` : ""}` : "Not yet";
   if (schedule.last_outcome) lastText += ` · ${schedule.last_outcome} at ${formatWhen(schedule.last_attempt_unix)}`;
   setText("schedule-last", lastText);
+  // Waking for scans: Windows only, and only with the background task.
+  byId("wake-row").classList.toggle("hidden", !schedule.wake_supported);
+  const wake = byId("schedule-wake");
+  wake.checked = schedule.wake === true;
+  wake.disabled = !schedule.enabled;
   let note;
   if (!schedule.enabled) note = "Automatic scans are off. Use Scan now, or switch on to scan in the background, also while Veloce is closed.";
-  else if (bg.registered) note = `${bg.mechanism || "The background task"} runs the scans, also while Veloce is closed (while you are signed in).`;
+  else if (bg.registered) note = `${bg.mechanism || "The background task"} runs the scans, also while Veloce is closed (while you are signed in). ` +
+    (bg.wake ? "A sleeping computer is woken for the scan when it is plugged in; " : "") +
+    "a scan missed while the computer was off or asleep runs 10 minutes after it is back.";
   else if (!bg.chosen) note = "Save an interval to also scan while Veloce is closed.";
   else note = bg.detail || "The background task is not registered; scans run while Veloce is open.";
   note += " Each scan is a dated report folder.";
@@ -417,6 +425,17 @@ async function postSchedule(enabled, every, unit, message) {
 }
 
 // The switch keeps the stored interval; only Save changes it.
+async function toggleWake() {
+  const enabled = byId("schedule-wake").checked;
+  try {
+    renderSchedule(await api("/api/qsearch/wake", {method: "POST", body: JSON.stringify({enabled})}));
+    showToast(enabled ? "Veloce wakes the computer for scans when it is plugged in." : "Scans no longer wake the computer.", "success");
+  } catch (error) {
+    renderSchedule(savedSchedule);
+    showToast(error.message);
+  }
+}
+
 async function toggleSchedule() {
   if (!savedSchedule) return;
   const enabled = byId("schedule-enabled").checked;
@@ -826,6 +845,7 @@ byId("tls-check").addEventListener("click", checkEndpoints);
 byId("rescan").addEventListener("click", rescan);
 byId("schedule-enabled").addEventListener("change", toggleSchedule);
 byId("schedule-save").addEventListener("click", saveSchedule);
+byId("schedule-wake").addEventListener("change", toggleWake);
 ["schedule-every", "schedule-unit"].forEach((id) => byId(id).addEventListener("input", () => {
   scheduleDirty = true;
   byId("schedule-save").disabled = false;
@@ -899,6 +919,14 @@ function renderChanges(changes, result) {
   setValueState("changes-readiness", changes.readiness_delta > 0 ? "good" : (changes.readiness_delta < 0 ? "bad" : ""));
   sparkline(byId("changes-trend"), changes.trend || []);
   byId("changes-scanner").classList.toggle("hidden", !changes.scanner_changed);
+  byId("changes-gap").classList.toggle("hidden", !changes.gap);
+  if (changes.gap) {
+    const g = changes.gap;
+    const missed = g.missed || 1;
+    setText("changes-gap", `No scan from ${formatWhen(g.from_unix)} to ${formatWhen(g.to_unix)} ` +
+      `(${missed} scheduled scan${missed === 1 ? "" : "s"} missed): ` +
+      (g.background ? "the computer was off, asleep or signed out." : "the computer was off or Veloce was closed."));
+  }
 
   const classes = {};
   ((result && result.assets) || []).forEach((a) => { classes[a.name] = a.classification; });

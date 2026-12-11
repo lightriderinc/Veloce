@@ -2,7 +2,9 @@
 
   Windows  Task Scheduler task \\Lightrider\\Veloce qSearch (registered from XML:
            runs as the signed-in user, low priority, no console window,
-           catches up after sleep, never two at once)
+           catches up after sleep, never two at once). With "wake" a second
+           task, \\Lightrider\\Veloce qSearch (wake), has the same times and
+           wakes the computer, only when it is plugged in.
   Linux    systemd user timer veloce-qsearch.timer
   macOS    launchd agent com.lightrider.veloce-qsearch
 
@@ -23,6 +25,10 @@ from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
 TASK_NAME = "\\Lightrider\\Veloce qSearch"
+# Wakes a sleeping computer at the scan times, only on AC power. A separate
+# task because Task Scheduler's power conditions apply to the whole task:
+# the main task must keep running on battery.
+WAKE_TASK_NAME = "\\Lightrider\\Veloce qSearch (wake)"
 SYSTEMD_UNIT = "veloce-qsearch"
 LAUNCHD_LABEL = "com.lightrider.veloce-qsearch"
 
@@ -86,7 +92,10 @@ def _xml(text: str) -> str:
 
 
 def windows_task_xml(command: Sequence[str], interval: int, user: Optional[str] = None,
-                     now: Optional[_dt.datetime] = None) -> str:
+                     now: Optional[_dt.datetime] = None, wake: bool = False) -> str:
+    """The main task, or with wake=True the wake task: same trigger, wakes
+    the computer, starts only on AC power, does not catch up (the main task
+    does)."""
     repeat = trigger_seconds(check_interval(interval))
     now = now or _dt.datetime.now()
     start = (now + _dt.timedelta(seconds=repeat)).replace(microsecond=0)
@@ -101,8 +110,9 @@ def windows_task_xml(command: Sequence[str], interval: int, user: Optional[str] 
         "  <RegistrationInfo>\n"
         "    <Author>Lightrider Veloce</Author>\n"
         "    <Description>Veloce qSearch cryptographic discovery: scans this computer and writes "
-        "a dated CBOM report, also while Veloce Desktop is closed.</Description>\n"
-        f"    <URI>{_xml(TASK_NAME)}</URI>\n"
+        "a dated CBOM report, also while Veloce Desktop is closed."
+        f"{' This task wakes the computer for the scan when it is plugged in.' if wake else ''}</Description>\n"
+        f"    <URI>{_xml(WAKE_TASK_NAME if wake else TASK_NAME)}</URI>\n"
         "  </RegistrationInfo>\n"
         "  <Triggers>\n"
         "    <TimeTrigger>\n"
@@ -123,10 +133,10 @@ def windows_task_xml(command: Sequence[str], interval: int, user: Optional[str] 
         "  </Principals>\n"
         "  <Settings>\n"
         "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
-        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
+        f"    <DisallowStartIfOnBatteries>{'true' if wake else 'false'}</DisallowStartIfOnBatteries>\n"
         "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
         "    <AllowHardTerminate>true</AllowHardTerminate>\n"
-        "    <StartWhenAvailable>true</StartWhenAvailable>\n"
+        f"    <StartWhenAvailable>{'false' if wake else 'true'}</StartWhenAvailable>\n"
         "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n"
         "    <IdleSettings>\n"
         "      <StopOnIdleEnd>false</StopOnIdleEnd>\n"
@@ -136,7 +146,7 @@ def windows_task_xml(command: Sequence[str], interval: int, user: Optional[str] 
         "    <Enabled>true</Enabled>\n"
         "    <Hidden>false</Hidden>\n"
         "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n"
-        "    <WakeToRun>false</WakeToRun>\n"
+        f"    <WakeToRun>{'true' if wake else 'false'}</WakeToRun>\n"
         "    <ExecutionTimeLimit>PT4H</ExecutionTimeLimit>\n"
         "    <Priority>7</Priority>\n"
         "  </Settings>\n"
@@ -161,11 +171,12 @@ class TaskStatus:
     log: List[str] = field(default_factory=list)
     start_unix: int = 0          # first scheduled run; later runs every interval
     command: List[str] = field(default_factory=list)
+    wake: bool = False           # the wake task is registered too
 
     def to_dict(self) -> dict:
         return {"supported": self.supported, "registered": self.registered, "interval": self.interval,
                 "detail": self.detail, "mechanism": self.mechanism, "start_unix": self.start_unix,
-                "command": self.command}
+                "command": self.command, "wake": self.wake}
 
 
 class OsScheduler:
@@ -182,24 +193,42 @@ class OsScheduler:
         return {"Windows": "Windows Task Scheduler", "Linux": "systemd user timer",
                 "Darwin": "launchd agent"}.get(self.system, "")
 
-    def install(self, interval: int) -> TaskStatus:
-        status = self._install(check_interval(interval))
+    @property
+    def supports_wake(self) -> bool:
+        """Only Task Scheduler wakes a computer for a user's task; launchd
+        and systemd user timers need administrator rights for it."""
+        return self.system == "Windows"
+
+    def install(self, interval: int, wake: bool = False) -> TaskStatus:
+        status = self._install(check_interval(interval), wake and self.supports_wake)
         if status.registered:
             status.start_unix = int(time.time()) + trigger_seconds(interval)
             status.command = list(self.command)
         return status
 
-    def _install(self, interval: int) -> TaskStatus:
+    def _install(self, interval: int, wake: bool = False) -> TaskStatus:
         if self.system == "Windows":
-            xml_path = self.state_dir / "veloce-qsearch-task.xml"
             self.state_dir.mkdir(parents=True, exist_ok=True)
-            # schtasks reads task XML as UTF-16.
+            # Both tasks from one clock reading: the wake task fires at the
+            # main task's times. schtasks reads task XML as UTF-16.
             now = _dt.datetime.now()
+            if not wake:
+                self._delete_wake_task()
+            xml_path = self.state_dir / "veloce-qsearch-task.xml"
             xml_path.write_text(windows_task_xml(self.command, interval, now=now), encoding="utf-16")
             code, out = self.runner(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(xml_path), "/F"])
             if code != 0:
                 return TaskStatus(True, False, interval, f"Task Scheduler refused the task: {out}", self.mechanism)
-            return TaskStatus(True, True, interval, "Registered in Windows Task Scheduler", self.mechanism)
+            if not wake:
+                return TaskStatus(True, True, interval, "Registered in Windows Task Scheduler", self.mechanism)
+            wake_path = self.state_dir / "veloce-qsearch-wake-task.xml"
+            wake_path.write_text(windows_task_xml(self.command, interval, now=now, wake=True), encoding="utf-16")
+            code, out = self.runner(["schtasks", "/Create", "/TN", WAKE_TASK_NAME, "/XML", str(wake_path), "/F"])
+            if code != 0:  # the scans still run while the computer is awake
+                return TaskStatus(True, True, interval, f"Registered in Windows Task Scheduler; "
+                                  f"the wake task was refused: {out}", self.mechanism)
+            return TaskStatus(True, True, interval, "Registered in Windows Task Scheduler, "
+                              "wakes the computer when plugged in", self.mechanism, wake=True)
         if self.system == "Linux":
             unit_dir = self.home / ".config" / "systemd" / "user"
             unit_dir.mkdir(parents=True, exist_ok=True)
@@ -243,8 +272,12 @@ class OsScheduler:
             return TaskStatus(False, False, interval, "Background task turned off (VELOCE_BACKGROUND_TASK=0)")
         return TaskStatus(False, False, interval, f"No background scheduler support on {self.system}")
 
+    def _delete_wake_task(self) -> None:
+        self.runner(["schtasks", "/Delete", "/TN", WAKE_TASK_NAME, "/F"])
+
     def remove(self) -> TaskStatus:
         if self.system == "Windows":
+            self._delete_wake_task()
             code, out = self.runner(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
             gone = code == 0 or "cannot find" in out.lower() or "does not exist" in out.lower()
             return TaskStatus(True, not gone, None, "Removed from Task Scheduler" if gone else out, self.mechanism)
@@ -262,9 +295,10 @@ class OsScheduler:
             return TaskStatus(True, False, None, "Agent removed", self.mechanism)
         return TaskStatus(False, False, None, f"No background scheduler support on {self.system}")
 
-    def is_registered(self) -> bool:
+    def is_registered(self, wake: bool = False) -> bool:
         if self.system == "Windows":
-            return self.runner(["schtasks", "/Query", "/TN", TASK_NAME])[0] == 0
+            return self.runner(["schtasks", "/Query", "/TN", TASK_NAME])[0] == 0 and (
+                not wake or self.runner(["schtasks", "/Query", "/TN", WAKE_TASK_NAME])[0] == 0)
         if self.system == "Linux":
             return (self.home / ".config" / "systemd" / "user" / f"{SYSTEMD_UNIT}.timer").is_file()
         if self.system == "Darwin":

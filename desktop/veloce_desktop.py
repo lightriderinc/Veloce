@@ -13,6 +13,7 @@ key check against the Lightrider EMS; with no key stored it makes none.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -92,6 +93,11 @@ KEX_OFFER_FIELDS = ("algorithm", "standard", "elapsed_us", "public_key_bytes",
 SCHEDULE_UNITS = {"minutes": 60, "hours": 3600, "days": 86400, "weeks": 604800}
 SCHEDULE_DEFAULT = {"enabled": True, "every": 24, "unit": "hours"}
 SCHEDULE_MIN_SECONDS = 15 * 60
+# A scheduled scan missed while the computer was off or asleep runs this long
+# after it is back (not during start-up), when it is more than
+# CATCH_UP_GRACE late.
+CATCH_UP_DELAY = 600
+CATCH_UP_GRACE = 300
 SCHEDULE_MAX_SECONDS = 366 * 86400
 SCHEDULER_TICK_SECONDS = 30.0
 # Once a schedule is saved, an operating-system task (ostask.py) also runs
@@ -716,6 +722,39 @@ def _local_time(unix: int) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", moment) + f" {zone} ({offset})".replace(" ()", "")
 
 
+@contextlib.contextmanager
+def _keep_awake():
+    """Windows: no idle sleep while a scheduled scan runs (a computer woken
+    for the scan would otherwise sleep again after about two minutes).
+    Closing the lid or choosing Sleep still sleeps."""
+    setter = None
+    if os.name == "nt":
+        try:
+            import ctypes
+            setter = ctypes.windll.kernel32.SetThreadExecutionState
+            setter(0x80000000 | 0x00000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        except (AttributeError, OSError):
+            setter = None
+    try:
+        yield
+    finally:
+        if setter is not None:
+            setter(0x80000000)
+
+
+def gap_text(gap: Optional[Dict[str, Any]]) -> str:
+    """One line on scheduled scans that did not happen."""
+    if not gap:
+        return ""
+    fmt = "%d %b %H:%M"
+    missed = int(gap.get("missed", 1) or 1)
+    why = ("the computer was off, asleep or signed out" if gap.get("background")
+           else "the computer was off or Veloce was closed")
+    return (f"No scan from {time.strftime(fmt, time.localtime(gap['from_unix']))} to "
+            f"{time.strftime(fmt, time.localtime(gap['to_unix']))} "
+            f"({missed} scheduled scan{'' if missed == 1 else 's'} missed): {why}.")
+
+
 _QSEARCH_USAGE: Dict[Tuple[str, float], str] = {}
 
 
@@ -845,6 +884,8 @@ def scan_summary_text(run: Run, diff: Dict[str, Any], trigger: str,
             f"  Resolved:       {diff.get('resolved_findings', 0)}",
             f"  Readiness:      {diff.get('readiness_delta', 0):+d} points",
         ]
+        if diff.get("gap"):
+            lines.append("  " + gap_text(diff["gap"]))
         if diff.get("new_algorithms"):
             lines.append("  New algorithms: " + ", ".join(diff["new_algorithms"]))
         if diff.get("removed_algorithms"):
@@ -1117,6 +1158,10 @@ class DesktopService:
 
     def _scan_state_path(self) -> Path:
         return _user_state_dir() / "scan-state.json"
+
+    @staticmethod
+    def _sleep(seconds: float) -> None:
+        time.sleep(seconds)
 
     def _scan_lock(self) -> RunLock:
         return RunLock(_user_state_dir() / "scan.lock", max_age_s=SCAN_LOCK_MAX_AGE)
@@ -1418,7 +1463,7 @@ class DesktopService:
                              "366 days")
         scheduler = self._os_scheduler()
         try:
-            status = scheduler.install(seconds) if enabled else scheduler.remove()
+            status = scheduler.install(seconds, self.scan_wake()) if enabled else scheduler.remove()
         except Exception as exc:  # the schedule still runs while Veloce is open
             status = TaskStatus(True, False, seconds, str(exc), scheduler.mechanism)
         settings = _read_json(self._settings_path()) or {}
@@ -1446,10 +1491,12 @@ class DesktopService:
         scheduler = self._os_scheduler()
         previous = self._background_record(settings)
         try:
+            wake = self.scan_wake() and scheduler.supports_wake
             if previous.get("registered") and previous.get("command") == scheduler.command \
-                    and previous.get("interval") == seconds and scheduler.is_registered():
+                    and previous.get("interval") == seconds and bool(previous.get("wake")) == wake \
+                    and scheduler.is_registered(wake):
                 return
-            status = scheduler.install(seconds)
+            status = scheduler.install(seconds, wake)
         except Exception as exc:  # launch boundary
             status = TaskStatus(True, False, seconds, str(exc), scheduler.mechanism)
         settings = _read_json(self._settings_path()) or {}
@@ -1457,6 +1504,60 @@ class DesktopService:
         settings["scan_schedule_background"] = status.to_dict()
         settings.pop("schedule", None)
         _write_private_json(self._settings_path(), settings)
+
+    def scan_wake(self) -> bool:
+        """Wake the computer for scheduled scans when it is plugged in
+        (Windows). Off by default: a laptop in a bag stays asleep."""
+        settings = _read_json(self._settings_path()) or {}
+        return settings.get("scan_wake") is True
+
+    def set_scan_wake(self, enabled: Any) -> Dict[str, Any]:
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be true or false")
+        scheduler = self._os_scheduler()
+        if enabled and not scheduler.supports_wake:
+            raise ValueError("Waking the computer for a scan is available on Windows only")
+        settings = _read_json(self._settings_path()) or {}
+        settings["scan_wake"] = enabled
+        _write_private_json(self._settings_path(), settings)
+        schedule = self.scan_schedule()
+        if schedule["enabled"] and self._schedule_chosen(settings):
+            try:  # same interval; the wake task is added or removed
+                status = scheduler.install(schedule["interval_seconds"], enabled)
+            except Exception as exc:  # the schedule still runs while Veloce is open
+                status = TaskStatus(True, False, schedule["interval_seconds"], str(exc), scheduler.mechanism)
+            settings = _read_json(self._settings_path()) or {}
+            # The interval did not change: keep the time it last changed.
+            changed = self._background_record(settings).get("changed_unix") or int(time.time())
+            settings["scan_schedule_background"] = dict(status.to_dict(), changed_unix=changed)
+            _write_private_json(self._settings_path(), settings)
+        return self._schedule_view()
+
+    def _catch_up_path(self) -> Path:
+        return _user_state_dir() / "catch-up.json"
+
+    def _catch_up_unix(self) -> int:
+        """When a scan missed while the computer was off or asleep will run
+        (0: none waiting)."""
+        at = int((_read_json(self._catch_up_path()) or {}).get("at", 0) or 0)
+        return at if at > time.time() - 2 * CATCH_UP_DELAY else 0
+
+    def _schedule_gap(self, previous_unix: int, now_unix: int) -> Optional[Dict[str, Any]]:
+        """Scheduled scans that did not happen between two scans: the
+        computer was off, asleep or signed out (or Veloce closed, without the
+        background task). None when the schedule was off or changed since."""
+        schedule = self.scan_schedule()
+        settings = _read_json(self._settings_path()) or {}
+        changed = int(self._background_record(settings).get("changed_unix", 0) or 0)
+        if not schedule["enabled"] or not previous_unix or changed > previous_unix:
+            return None
+        seconds = schedule["interval_seconds"]
+        elapsed = now_unix - previous_unix
+        if elapsed <= max(seconds * 1.5, seconds + 1800):
+            return None
+        return {"from_unix": int(previous_unix), "to_unix": int(now_unix),
+                "missed": max(1, int(elapsed // seconds) - 1),
+                "background": self._background_owns_schedule()}
 
     def _background_owns_schedule(self) -> bool:
         """The registered background task runs the schedule; the open
@@ -1498,7 +1599,13 @@ class DesktopService:
             "last_attempt_unix": int(state.get("last_attempt_unix", 0) or 0),
             "keep_reports": self._keep_reports(),
             "report_bytes": self._latest_report_bytes(),
+            "wake": self.scan_wake(),
+            "wake_supported": self._os_scheduler().supports_wake,
+            "catch_up_unix": self._catch_up_unix() if schedule["enabled"] else 0,
         })
+        if schedule["catch_up_unix"]:
+            schedule["next_due_unix"] = schedule["catch_up_unix"]
+        schedule["background"]["wake"] = bool(background.get("wake")) and schedule["enabled"]
         return schedule
 
     def set_keep_reports(self, count: Any) -> Dict[str, Any]:
@@ -1610,6 +1717,7 @@ class DesktopService:
             "removed_algorithms": diff.get("removed_algorithms", [])[:40],
             "readiness_delta": diff.get("readiness_delta", 0),
             "scanner_changed": bool(diff.get("scanner_changed")),
+            "gap": diff.get("gap"),
             "new_by_classification": diff.get("new_by_classification", {}),
             "algorithm_changes": diff.get("algorithm_changes", [])[:12],
             "new": diff.get("new", [])[:MAX_UI_CHANGES],
@@ -1795,8 +1903,16 @@ class DesktopService:
                 if original.is_file():
                     os.replace(original, staging / "cbom.qsearch.cdx.json")
                 original.write_text(json.dumps(cbom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            diff = self._history().record(run, extra={"trigger": trigger,
-                                                     "scanner_sha256": _file_sha256(qsearch)})
+            history = self._history()
+            previous_id = history.latest_id()
+            try:
+                previous_unix = int(history.load_summary(previous_id).get("generated_unix") or 0) \
+                    if previous_id and previous_id != run.scan_id else 0
+            except (OSError, ValueError):
+                previous_unix = 0
+            diff = history.record(run, extra={"trigger": trigger,
+                                              "scanner_sha256": _file_sha256(qsearch)},
+                                  notes={"gap": self._schedule_gap(previous_unix, run.generated_unix)})
             final = self._dated_report_dir(run.generated_unix)
             (staging / "changes.json").write_text(
                 json.dumps(diff, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -1916,9 +2032,24 @@ class DesktopService:
         if qsearch is None:
             log.write("failed: qSearch executable not found")
             return 4
+        late = time.time() - (last + seconds) if last else 0
+        if not force and late > CATCH_UP_GRACE and seconds <= MAX_REPEAT:
+            # Task Scheduler starts a missed run as soon as the computer is
+            # back: give the start-up its 10 minutes first.
+            at = int(time.time() + CATCH_UP_DELAY)
+            _write_private_json(self._catch_up_path(), {"at": at})
+            log.write(f"scan missed while the computer was off or asleep ({int(late // 60)} min late): "
+                      f"catching up at {_local_time(at)}")
+            try:
+                self._sleep(CATCH_UP_DELAY)
+            finally:
+                self._catch_up_path().unlink(missing_ok=True)
+            if self._last_run_unix() > last:
+                log.write("skipped: a scan ran while waiting")
+                return 0
         started = time.time()
         try:
-            with self._scan_lock():
+            with self._scan_lock(), _keep_awake():
                 final, run, diff, cbom, _ = self._perform_scan(qsearch, "scheduled")
         except RuntimeError as exc:
             if "in progress" in str(exc):
@@ -2702,6 +2833,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/qsearch/schedule":
                 self._send_json(self.service.set_scan_schedule(
                     data.get("enabled"), data.get("every"), data.get("unit")))
+            elif parsed.path == "/api/qsearch/wake":
+                self._send_json(self.service.set_scan_wake(data.get("enabled")))
             elif parsed.path == "/api/integrations/save":
                 secret = data.get("secret")
                 self._send_json(self.service.save_integration(

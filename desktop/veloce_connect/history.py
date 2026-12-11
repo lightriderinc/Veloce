@@ -144,8 +144,10 @@ class History:
 
     # -- writing -------------------------------------------------------
     def record(self, run: Run, enriched_cbom: Optional[Dict[str, Any]] = None,
-               extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Store the run, compare with the previous one, return the diff."""
+               extra: Optional[Dict[str, Any]] = None,
+               notes: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Store the run, compare with the previous one, return the diff.
+        `notes` are kept in the diff as given (for example a schedule gap)."""
         previous_id = self.latest_id()
         if previous_id == run.scan_id:
             # The same report pushed twice: keep the diff computed the first time.
@@ -161,6 +163,9 @@ class History:
         before = (previous_summary or {}).get("scanner_sha256")
         now = (extra or {}).get("scanner_sha256")
         diff["scanner_changed"] = bool(before and now and before != now)
+        for key, value in (notes or {}).items():
+            if value is not None:
+                diff[key] = value
 
         run_dir = self.runs_dir / run.scan_id
         run_dir.mkdir(parents=True, exist_ok=True)
