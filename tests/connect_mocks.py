@@ -170,3 +170,24 @@ def s3(access_key="AK", secret="SECRET", buckets=("veloce-cboms",)):
     state = {"access_key": access_key, "secret": secret, "buckets": set(buckets), "objects": {},
              "deleted": [], "regions": set()}
     return _Server(S3Handler, state), state
+
+
+class PqcHandler(_Base):
+    """The PQC platform's /api/veloce/qsearch: Bearer key, gzip JSON body."""
+
+    def do_POST(self):
+        state = self.state
+        key = (self.headers.get("Authorization") or "").replace("Bearer ", "")
+        if key not in state["keys"]:
+            return self._reply(401, json.dumps({"ok": False, "error": "This API key is not valid."}).encode())
+        if "check=1" in self.path:
+            return self._reply(200, json.dumps({"ok": True, "check": True}).encode())
+        state["encoding"] = self.headers.get("Content-Encoding")
+        body = json.loads(self._body())
+        state["uploads"].append((key, body))
+        return self._reply(201, json.dumps({"ok": True, "id": "abc", "url": "https://pqc.example/dashboard/abc"}).encode())
+
+
+def pqc(keys=("lr_live_" + "a" * 48,)):
+    state = {"keys": set(keys), "uploads": [], "encoding": None}
+    return _Server(PqcHandler, state), state

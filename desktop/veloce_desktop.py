@@ -47,6 +47,7 @@ try:  # imported as desktop.veloce_desktop (tests) ...
     from .veloce_connect.secrets import SecretStore, resolve as resolve_secret
     from .veloce_connect import signing, tlsprobe
     from .veloce_connect.sinks.cbom_file import CbomFileSink
+    from .veloce_connect.sinks.lightrider import DEFAULT_URL as LIGHTRIDER_URL, LightriderPlatformSink
     from .veloce_connect.sinks.r2 import R2Sink
     from .veloce_connect.sinks.sentinel import CLOUDS as SENTINEL_CLOUDS, SentinelSink
     from .veloce_connect.sinks.sonarqube import SonarQubeSink
@@ -62,6 +63,7 @@ except ImportError:  # ... or run as a script / PyInstaller entry point
     from veloce_connect.secrets import SecretStore, resolve as resolve_secret
     from veloce_connect import signing, tlsprobe
     from veloce_connect.sinks.cbom_file import CbomFileSink
+    from veloce_connect.sinks.lightrider import DEFAULT_URL as LIGHTRIDER_URL, LightriderPlatformSink
     from veloce_connect.sinks.r2 import R2Sink
     from veloce_connect.sinks.sentinel import CLOUDS as SENTINEL_CLOUDS, SentinelSink
     from veloce_connect.sinks.sonarqube import SonarQubeSink
@@ -120,6 +122,10 @@ TRIGGER_LABELS = {
 }
 # Where "Migrate" sends the CBOM. Secrets are stored apart (Windows DPAPI).
 INTEGRATION_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    # The Light Rider PQC platform's Dashboard, with the activated Light Rider
+    # Cloud API key (no secret of its own). Off by default: findings name
+    # files and this computer, and some sites may not send them to a cloud.
+    "lightrider": {"url": LIGHTRIDER_URL, "auto": False},
     "splunk": {"url": "", "index": "", "verify_tls": True, "ca_file": "", "auto": False},
     "sentinel": {"cloud": "public", "tenant_id": "", "client_id": "", "ingestion_endpoint": "",
                  "dcr_immutable_id": "", "stream_name": "Custom-VeloceQSearch", "auto": False},
@@ -704,6 +710,8 @@ def _asset_type_label(asset: Dict[str, Any]) -> str:
 
 def _integration_configured(target: str, values: Dict[str, Any],
                             has_secret: Optional[bool]) -> bool:
+    if target == "lightrider":
+        return bool(values.get("url")) and bool(has_secret)
     if target == "splunk":
         return bool(values.get("url")) and bool(has_secret)
     if target == "sentinel":
@@ -1152,6 +1160,14 @@ class DesktopService:
 
         threading.Thread(target=worker, daemon=True,
                          name="license-check").start()
+
+    def _platform_api_key(self) -> str:
+        """The activated Light Rider Cloud key (lr_live_/lr_test_), for the
+        PQC platform; empty for an EMS key or none."""
+        if not self.license_status()["qsearch_enabled"]:
+            return ""
+        key = str((_read_json(self._license_path()) or {}).get("api_key", ""))
+        return key if key.startswith(PLATFORM_KEY_PREFIXES) else ""
 
     def _active_api_key(self) -> str:
         if not self.license_status()["qsearch_enabled"]:
@@ -2205,7 +2221,10 @@ class DesktopService:
         status = _read_json(self._integration_status_path()) or {}
         targets = {}
         for target, values in settings.items():
-            has_secret = bool(self._secret(target)) if target in INTEGRATION_SECRETS else None
+            if target == "lightrider":
+                has_secret = bool(self._platform_api_key())
+            else:
+                has_secret = bool(self._secret(target)) if target in INTEGRATION_SECRETS else None
             targets[target] = {
                 "settings": values,
                 "has_secret": has_secret,
@@ -2238,6 +2257,8 @@ class DesktopService:
             raise ValueError("The ingestion endpoint must start with https://")
         if target == "sonarqube" and clean.get("project_dir") and not Path(clean["project_dir"]).is_dir():
             raise ValueError("Choose an existing project folder")
+        if target == "lightrider" and clean.get("url") and not clean["url"].lower().startswith(("https://", "http://")):
+            raise ValueError("The platform address must start with https://")
         if target == "r2" and clean.get("account_id") and not re.fullmatch(r"[0-9a-fA-F]{32}", clean["account_id"]):
             raise ValueError("The Cloudflare account ID is the 32-character ID shown on the R2 page")
         if target == "r2" and clean.get("endpoint") and not clean["endpoint"].lower().startswith(("https://", "http://")):
@@ -2260,6 +2281,9 @@ class DesktopService:
                             ca_file=values.get("ca_file") or None,
                             timeout_s=15 if interactive else 30,
                             max_attempts=2 if interactive else 4)
+        if target == "lightrider":
+            return LightriderPlatformSink(self._platform_api_key(), values["url"] or LIGHTRIDER_URL,
+                                          client_name=f"Veloce Desktop {APP_VERSION}", client=client)
         if target == "splunk":
             return SplunkHecSink(values["url"], self._secret("splunk"),
                                  index=values["index"] or None, client=client)
@@ -2292,7 +2316,7 @@ class DesktopService:
             sink = self._sink(target, interactive=interactive)
             if target in ("splunk", "sentinel"):
                 result = sink.push(build_records(run, diff, findings_mode))
-            elif target == "sonarqube":
+            elif target in ("sonarqube", "lightrider"):
                 result = sink.push(run)
             elif target == "r2":
                 summary = dict(run.summary(), scan_id=run.scan_id, host=run.host,

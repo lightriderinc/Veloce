@@ -976,7 +976,7 @@ function renderChanges(changes, result) {
 }
 
 // ------------------------------------------------------------ migrate
-const DEST_LABELS = {splunk: "Splunk", sentinel: "Microsoft Sentinel", sonarqube: "SonarQube", cbom: "CBOM file", r2: "Cloudflare R2"};
+const DEST_LABELS = {lightrider: "Light Rider PQC platform", splunk: "Splunk", sentinel: "Microsoft Sentinel", sonarqube: "SonarQube", cbom: "CBOM file", r2: "Cloudflare R2"};
 let integrationsLoaded = false;
 let deliveryWasRunning = false;
 

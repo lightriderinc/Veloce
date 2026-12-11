@@ -248,6 +248,22 @@
               </div>
               <div id="migrate-body" class="migrate-body hidden">
                 <div class="dest-grid">
+                  <section class="dest-card" data-target="lightrider">
+                    <header>
+                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>Light Rider PQC platform</strong></label>
+                      <span class="flow-state off dest-state">Not set up</span>
+                    </header>
+                    <p class="dest-desc">Shows each scan on your Dashboard at pqc.lightriderinc.com, like an online qSearch scan. Uses the Light Rider Cloud API key active above (lr_live_…); nothing else to enter. Findings include file paths and this computer's name.</p>
+                    <div class="dest-fields">
+                      <label>Platform address<input data-key="url" placeholder="https://pqc.lightriderinc.com" spellcheck="false" autocomplete="off"></label>
+                    </div>
+                    <footer>
+                      <label class="check"><input data-key="auto" type="checkbox"> After every scan</label>
+                      <span class="dest-actions"><button class="quiet-button inline dest-test">Test</button><button class="secondary-button dest-save">Save</button></span>
+                    </footer>
+                    <p class="dest-last field-note"></p>
+                  </section>
+
                   <section class="dest-card" data-target="splunk">
                     <header>
                       <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>Splunk</strong></label>

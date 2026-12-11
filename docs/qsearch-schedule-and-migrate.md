@@ -59,6 +59,8 @@ The qSearch tab has a list of host names (for example `www.example.com` or `host
 
 ## Migrate destinations
 
+**Light Rider PQC platform (Dashboard).** Sends the scan to `https://pqc.lightriderinc.com/api/veloce/qsearch` with the Light Rider Cloud API key activated on the qSearch page (`lr_live_…`, from cloud.lightriderinc.com/settings/api-keys); there is nothing else to enter. The platform asks Light Rider Cloud who owns the key and shows the scan on that user's Dashboard, in the same Analytics, Findings, Fix plan and Inventory tabs as an online qSearch scan. Body: JSON `lightrider-qsearch-upload/1`, gzip-compressed; qSearch's own finding fields; comments and documentation (low confidence) are listed, not counted; up to 25,000 findings with at most 2,000 mentions. An EMS key (`lr_…` without `live_`/`test_`) cannot be used. Off by default: findings name files and this computer. Test checks the key without storing anything.
+
 | Destination | What is sent | Setup |
 |---|---|---|
 | **Splunk** | HTTP Event Collector events: `veloce:qsearch:scan`, `:asset`, `:finding`, `:change` | HEC URL and token. `integrations/splunk/searches.spl` has searches for readiness over time and new-crypto alerts. |
