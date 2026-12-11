@@ -330,6 +330,7 @@ def test_splunk_connection_test_event_is_valid_for_hec():
     assert isinstance(event["host"], str) and event["host"]
     assert event["sourcetype"] == "veloce:qsearch:connection_test"
     assert None not in event["event"].values()
+    assert "host" not in event["event"]          # metadata only: Splunk would show it twice
 
 
 def test_cbom_follows_ibm_sonar_cryptography_layout(tmp_path):

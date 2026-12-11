@@ -58,7 +58,9 @@ class SplunkHecSink:
             "host": str(record.get("host") or socket.gethostname()),
             "source": SOURCE,
             "sourcetype": f"{SOURCE}:{record.get('record_type', 'event')}",
-            "event": {k: v for k, v in record.items() if k != "time" and v is not None},
+            # host and time travel as HEC metadata only: a copy in the event
+            # makes Splunk show every host twice (indexed and extracted).
+            "event": {k: v for k, v in record.items() if k not in ("time", "host") and v is not None},
         }
         if self.index:
             event["index"] = self.index
