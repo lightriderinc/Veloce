@@ -234,6 +234,10 @@ def pyinstaller_args(stage: Path, output: Path, work: Path,
         "--distpath", str(output),
         "--workpath", str(work),
         "--specpath", str(work),
+        # desktop/veloce_connect (scan history, CBOM, Migrate) is imported
+        # from the script folder; PyInstaller only finds it with this path.
+        "--paths", str(ROOT / "desktop"),
+        "--collect-submodules", "veloce_connect",
         "--add-data", f"{ROOT / 'desktop' / 'static'}{separator}desktop/static",
         "--add-data", f"{ROOT / 'LICENSE'}{separator}licenses",
         "--add-data", f"{ROOT / 'THIRD_PARTY_NOTICES.md'}{separator}licenses",

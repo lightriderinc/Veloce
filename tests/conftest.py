@@ -20,6 +20,14 @@ FIPS_DIR = os.path.join(ROOT, "build", "lib", "fips")
 PQC_DIR = os.path.join(ROOT, "build", "lib", "pqc")
 
 
+@pytest.fixture(autouse=True)
+def _no_background_task(monkeypatch):
+    """Saving a scan schedule registers an operating-system task (Windows
+    Task Scheduler, systemd, launchd). Tests never do that on the machine
+    running them; schedule tests that check the task use a fake runner."""
+    monkeypatch.setenv("VELOCE_BACKGROUND_TASK", "0")
+
+
 def _fips_lib():
     import glob
     libs = sorted(glob.glob(os.path.join(FIPS_DIR, "libwolfssl.so.*.*.*")))

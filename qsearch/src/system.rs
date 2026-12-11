@@ -12,7 +12,8 @@
 //   - running processes with crypto libraries mapped (/proc/*/maps)
 //
 // Windows additionally observes CNG/CryptoAPI libraries, system FIPS policy,
-// and the LocalMachine root store. macOS observes Security.framework,
+// the LocalMachine root store, the algorithms and key storage providers
+// registered with CNG, and the TLS groups Schannel offers (wincng.rs). macOS observes Security.framework,
 // available dylibs, and the SystemRoot Keychain. Platform blind spots are
 // emitted as findings instead of being silently hidden.
 use crate::sha256;
@@ -195,6 +196,9 @@ fn collect_lib_dir(dir: &Path, depth: u32, seen: &mut BTreeSet<PathBuf>) {
 fn classify_kernel_alg(name: &str) -> Option<(&'static str, &'static str)> {
     // (classification, risk)
     let n = name.to_lowercase();
+    if n.starts_with("mldsa") || n.starts_with("ml-dsa") || n.starts_with("mlkem") || n.starts_with("ml-kem") {
+        return Some(("pqc-ready", "info"));
+    }
     if n == "rsa"
         || n.starts_with("pkcs1")
         || n.starts_with("ecdsa")
@@ -834,6 +838,9 @@ pub fn collect(findings: &mut Vec<Finding>) {
     timed("trust_stores", findings, collect_windows_cert_store);
     timed("personal_certificates", findings, collect_windows_identity_certs);
     timed("ssh", findings, collect_ssh);
+    // Registered CNG algorithms and key storage providers, and the TLS
+    // key-exchange groups Schannel offers (wincng.rs).
+    timed("cng_and_schannel", findings, crate::wincng::collect);
     if findings.is_empty() {
         push(
             findings,

@@ -3,6 +3,7 @@
 // classification, CBOM generation, risk prioritization and reporting.
 // Fully offline; runs outside the FIPS boundary; std-only build.
 mod cbom;
+mod context;
 mod evaluation;
 mod hostinfo;
 mod inventory;
@@ -10,11 +11,12 @@ mod json;
 mod patterns;
 mod sha256;
 mod system;
+mod wincng;
 mod workbook;
 mod x509;
 
 use json::J;
-use patterns::{PATTERNS, SOURCE_EXTS};
+use patterns::{find_matches, PATTERNS, SOURCE_EXTS};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,6 +66,28 @@ struct Stats {
     skipped_binary: u64,
     // Not opened, or closed after the first SNIFF_BYTES: not a relevant type.
     skipped_irrelevant: u64,
+    // Earlier qSearch report folders and Veloce's own export files: they
+    // name every algorithm they found and would be counted again.
+    skipped_report_dirs: u64,
+    skipped_user_dirs: u64, // folders the client chose to skip (--skip)
+    skipped_own_files: u64,
+    // Algorithm names found only in comments or documentation.
+    mentions: u64,
+}
+
+// A folder holding at least REPORT_DIR_THRESHOLD of these names is a
+// qSearch report (or a copy of one) and is not scanned.
+const REPORT_FILE_NAMES: &[&str] = &[
+    "findings.json", "findings.csv", "cbom.cdx.json", "m2302-inventory.json", "evaluation.json",
+    "executive-summary.txt", "workbook-discovery-findings.csv", "workbook-scanning-log.csv",
+    "qsearch-run.log", "cbom.qsearch.cdx.json", "scan-summary.txt", "changes.json", "tls-check.json",
+];
+const REPORT_DIR_THRESHOLD: usize = 3;
+
+// Files Veloce Desktop writes into folders that may be scanned.
+fn is_own_output(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name == "veloce-sonar-issues.json" || (name.starts_with("veloce-cbom-") && name.ends_with(".cdx.json"))
 }
 
 #[derive(Clone, Default)]
@@ -90,13 +114,61 @@ fn banner(quiet: bool) {
     eprintln!("qSearch {} | Lightrider Inc Veloce PQC SDK", VERSION);
 }
 
+// fs::canonicalize on Windows returns \\?\C:\...; roots are given as C:\...
+fn strip_verbatim(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => p.to_path_buf(),
+    }
+}
+
+// Findings from another collector, in the findings.json layout. Entries
+// without an asset, algorithm or a known classification are left out.
+fn load_extra_findings(path: &Path) -> Vec<Finding> {
+    let doc = match fs::read_to_string(path).ok().and_then(|t| json::parse(&t)) {
+        Some(d) => d,
+        None => return Vec::new(),
+    };
+    let items = match doc.member("findings") {
+        Some(J::Arr(items)) => items,
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for f in items.iter().take(10_000) {
+        let class = f.text("classification");
+        if f.text("asset").is_empty()
+            || f.text("algorithm").is_empty()
+            || !matches!(class.as_str(), "quantum-vulnerable" | "pqc-ready" | "context")
+        {
+            continue;
+        }
+        let or = |v: String, d: &str| if v.is_empty() { d.to_string() } else { v };
+        out.push(Finding {
+            asset: f.text("asset"),
+            algorithm: f.text("algorithm"),
+            service: or(f.text("cryptographic_service"), "unspecified"),
+            classification: class,
+            risk: or(f.text("risk"), "info"),
+            evidence: f.text("source_of_evidence"),
+            detail: f.text("detail"),
+            provenance: or(f.text("provenance"), "directly observed"),
+            confidence: or(f.text("confidence"), "medium"),
+            last_observed: f.text("last_observed_unix").parse().unwrap_or_else(|_| now()),
+            collector: or(f.text("collector"), "external"),
+            ..Default::default()
+        });
+    }
+    out
+}
+
 fn usage() -> ! {
     eprintln!(
         "usage: qsearch scan <path> [--out DIR] \
-         [--merge-agent-cbom FILE] [--inventory-profile FILE] [--quiet]\n       \
-         qsearch system [--out DIR] [--inventory-profile FILE] [--quiet]\n       \
+         [--merge-agent-cbom FILE] [--inventory-profile FILE] [--extra-findings FILE] [--skip DIR]... [--quiet]\n       \
+         qsearch system [--out DIR] [--inventory-profile FILE] [--extra-findings FILE] [--quiet]\n       \
          qsearch auto [--root DIR]... [--no-system] [--out DIR] \
-         [--merge-agent-cbom FILE] [--inventory-profile FILE] [--quiet]"
+         [--merge-agent-cbom FILE] [--inventory-profile FILE] [--extra-findings FILE] [--skip DIR]... [--quiet]"
     );
     std::process::exit(2);
 }
@@ -108,6 +180,8 @@ fn main() {
     let mut out_dir = PathBuf::from("qsearch-out");
     let mut merge_cbom: Option<PathBuf> = None;
     let mut profile_path: Option<PathBuf> = None;
+    let mut extra_path: Option<PathBuf> = None;
+    let mut skip_paths: Vec<PathBuf> = Vec::new();
     let mut quiet = false;
     let mut with_system = true;
     let mut mode = "scan";
@@ -123,7 +197,8 @@ fn main() {
     }
     while i < args.len() {
         match args[i].as_str() {
-            "--out" | "--merge-agent-cbom" | "--root" | "--inventory-profile"
+            "--out" | "--merge-agent-cbom" | "--root" | "--inventory-profile" | "--extra-findings"
+            | "--skip"
                 if i + 1 >= args.len() =>
             {
                 usage()
@@ -131,6 +206,16 @@ fn main() {
             "--inventory-profile" => {
                 i += 1;
                 profile_path = Some(PathBuf::from(&args[i]));
+            }
+            "--extra-findings" => {
+                i += 1;
+                extra_path = Some(PathBuf::from(&args[i]));
+            }
+            "--skip" => {
+                i += 1;
+                let p = PathBuf::from(&args[i]);
+                let p = fs::canonicalize(&p).map(|c| strip_verbatim(&c)).unwrap_or(p);
+                skip_paths.push(path_key(&p));
             }
             "--out" => {
                 i += 1;
@@ -177,6 +262,7 @@ fn main() {
         },
     };
     banner(quiet);
+    let _ = SKIP_PATHS.set(skip_paths);
 
     let started = std::time::Instant::now();
     let started_epoch = now();
@@ -191,10 +277,15 @@ fn main() {
     }
     if mode != "system" {
         for r in &roots {
-            walk(r, &mut |path| {
-                scan_file(path, &mut findings, &mut stats);
+            walk(r, &mut stats, &mut |path, stats| {
+                scan_file(path, &mut findings, stats);
             });
         }
+    }
+    // Observations made outside this process, in findings.json form: Veloce
+    // Desktop's external TLS check of the client's servers.
+    if let Some(path) = extra_path.as_deref() {
+        findings.extend(load_extra_findings(path));
     }
     let files_scanned = stats.files_scanned;
 
@@ -376,6 +467,10 @@ fn write_run_log(
         "skipped_not_relevant: {}\n",
         stats.skipped_irrelevant
     ));
+    log.push_str(&format!("skipped_report_folders: {}\n", stats.skipped_report_dirs));
+    log.push_str(&format!("skipped_chosen_folders: {}\n", stats.skipped_user_dirs));
+    log.push_str(&format!("skipped_veloce_outputs: {}\n", stats.skipped_own_files));
+    log.push_str(&format!("mentions_in_comments_or_docs: {}\n", stats.mentions));
     log.push_str(&format!("findings_total: {}\n", findings.len()));
     for class in ["quantum-vulnerable", "pqc-ready", "context"] {
         log.push_str(&format!(
@@ -409,12 +504,45 @@ fn write_run_log(
 // Depth-first walk of regular files. The entry type comes from the
 // directory listing (no extra system call per entry). Symbolic links are not
 // followed: a link can point outside the chosen folder or form a loop.
-fn walk(dir: &Path, f: &mut impl FnMut(&Path)) {
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
+// Folders the client chose not to scan (--skip), set once at start.
+static SKIP_PATHS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+
+// Windows paths compare without case; separators are normalized by Path.
+fn path_key(p: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(p.to_string_lossy().to_lowercase().replace('/', "\\"))
+    } else {
+        p.to_path_buf()
+    }
+}
+
+fn is_skipped(dir: &Path) -> bool {
+    let skip = match SKIP_PATHS.get() {
+        Some(s) if !s.is_empty() => s,
+        _ => return false,
+    };
+    let key = path_key(dir);
+    skip.iter().any(|s| key.starts_with(s))
+}
+
+fn walk(dir: &Path, stats: &mut Stats, f: &mut impl FnMut(&Path, &mut Stats)) {
+    if is_skipped(dir) {
+        stats.skipped_user_dirs += 1;
+        return;
+    }
+    let entries: Vec<fs::DirEntry> = match fs::read_dir(dir) {
+        Ok(e) => e.flatten().collect(),
         Err(_) => return,
     };
-    for entry in entries.flatten() {
+    let markers = entries
+        .iter()
+        .filter(|e| REPORT_FILE_NAMES.contains(&e.file_name().to_string_lossy().to_lowercase().as_str()))
+        .count();
+    if markers >= REPORT_DIR_THRESHOLD {
+        stats.skipped_report_dirs += 1;
+        return;
+    }
+    for entry in entries {
         let kind = match entry.file_type() {
             Ok(k) => k,
             Err(_) => continue,
@@ -428,9 +556,13 @@ fn walk(dir: &Path, f: &mut impl FnMut(&Path)) {
             if SKIP_DIRS.contains(&name.as_str()) {
                 continue;
             }
-            walk(&path, f);
+            walk(&path, stats, f);
         } else if kind.is_file() {
-            f(&path);
+            if is_own_output(&entry.file_name().to_string_lossy()) {
+                stats.skipped_own_files += 1;
+                continue;
+            }
+            f(&path, stats);
         }
     }
 }
@@ -507,7 +639,9 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
         scan_pem_certs(path, &text, findings);
     }
 
-    if !is_source && !matches!(ext.as_str(), "pem" | "crt" | "cer") {
+    // Names are matched in source files, in certificate files, and in any
+    // file holding a PEM private key (server.key, a key without extension).
+    if !is_source && !matches!(ext.as_str(), "pem" | "crt" | "cer") && !text.contains("PRIVATE KEY-----") {
         return;
     }
 
@@ -517,28 +651,61 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or_else(now);
+    let mut comments = context::CommentScanner::new(context::family(&ext));
     for (lineno, line) in text.lines().enumerate() {
-        for p in PATTERNS {
-            if line.contains(p.needle) {
-                findings.push(Finding {
-                    asset: path.display().to_string(),
-                    algorithm: p.algorithm.to_string(),
-                    service: p.service.to_string(),
-                    classification: p.classification.to_string(),
-                    risk: p.risk.to_string(),
-                    evidence: format!("{}:{}", path.display(), lineno + 1),
-                    detail: format!(
-                        "pattern \"{}\": {}",
-                        p.needle,
-                        line.trim().chars().take(160).collect::<String>()
-                    ),
-                    provenance: "statically detected".to_string(),
-                    confidence: "medium".to_string(),
-                    last_observed: observed,
-                    collector: "source".to_string(),
-                    ..Default::default()
-                });
+        let matches = find_matches(line);
+        let mask = comments.scan(line, !matches.is_empty());
+        // One finding per pattern and line; a name both used and mentioned
+        // on the same line counts as used.
+        let mut seen: Vec<(usize, bool)> = Vec::new();
+        for m in &matches {
+            let mention = mask.get(m.start).copied().unwrap_or(false);
+            match seen.iter_mut().find(|(p, _)| *p == m.pattern) {
+                Some(entry) => entry.1 &= mention,
+                None => seen.push((m.pattern, mention)),
             }
+        }
+        for (index, mention) in seen {
+            let p = &PATTERNS[index];
+            // Key material only with the PEM armour ("-----BEGIN RSA PRIVATE
+            // KEY"): the bare words in code or a pattern list are no key.
+            if p.service == "key material at rest" && !line.contains("-----BEGIN") {
+                continue;
+            }
+            let excerpt = line.trim().chars().take(160).collect::<String>();
+            let (classification, risk, provenance, confidence, detail) = if mention {
+                stats.mentions += 1;
+                let place = if comments.is_documentation() { "documentation" } else { "a comment" };
+                (
+                    "context",
+                    "info",
+                    format!("mentioned in {}", place),
+                    "low",
+                    format!("mentioned only (in {}), not used: {}", place, excerpt),
+                )
+            } else {
+                (
+                    p.classification,
+                    p.risk,
+                    "statically detected".to_string(),
+                    "medium",
+                    format!("pattern \"{}\": {}", p.needle, excerpt),
+                )
+            };
+            findings.push(Finding {
+                asset: path.display().to_string(),
+                algorithm: p.algorithm.to_string(),
+                service: p.service.to_string(),
+                classification: classification.to_string(),
+                risk: risk.to_string(),
+                evidence: format!("{}:{}", path.display(), lineno + 1),
+                detail,
+                provenance,
+                confidence: confidence.to_string(),
+                last_observed: observed,
+                collector: "source".to_string(),
+                ..Default::default()
+            });
         }
     }
 }

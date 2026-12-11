@@ -560,12 +560,15 @@ def test_discovery_runs_automatically_and_fills_the_cbom_view(desktop, tmp_path)
     classified = counts["pqc_ready"] + counts["quantum_vulnerable"]
     assert evaluation["readiness_percent"] == int(
         100 * counts["pqc_ready"] / classified + 0.5)
-    assert result["cbom"]["format"] == "CycloneDX"
-    assert result["cbom"]["spec_version"] == "1.6"
-    assert result["cbom"]["components"] >= counts["assets"]
+    cbom = result["cbom"]
+    assert (cbom["format"], cbom["spec_version"]) == ("CycloneDX", "1.6")
+    assert cbom["components"] >= counts["assets"] > 0
     assert set(veloce_desktop.REPORT_FILES) <= set(result["outputs"])
+    # tls-check.json only with endpoints; cbom.qsearch.cdx.json only with a qSearch before 1.4
+    assert set(veloce_desktop.EXTRA_REPORT_FILES) - {"tls-check.json", "cbom.qsearch.cdx.json"} <= set(result["outputs"])
     report = Path(result["output"])
-    assert report == desktop.automatic_report_dir() and (report / "cbom.cdx.json").is_file()
+    assert report == desktop.latest_report_dir() and (report / "cbom.cdx.json").is_file()
+    assert report.parent == desktop.report_root() and report.name.startswith("qsearch-")
 
     # A new launch shows the previous report at once. The schedule decides
     # whether a scan is due; a report made a moment ago is not rescanned.
@@ -723,6 +726,8 @@ def test_the_schedule_endpoint_validates_and_stores(desktop, scheduled):
 
 
 def test_discovery_never_replaces_a_directory_it_did_not_write(desktop):
+    """Every run gets its own dated folder; folders it did not write (the
+    pre-1.3.1 "automatic" folder, the user's own files) are left alone."""
     if not QSEARCH_BIN.exists():
         pytest.skip("qsearch not built (cargo build --release)")
     foreign = desktop.automatic_report_dir()
@@ -731,10 +736,10 @@ def test_discovery_never_replaces_a_directory_it_did_not_write(desktop):
     _store_license(desktop, 60)
     desktop.start_discovery("manual")
     overview = _wait_for_discovery(desktop)
-    assert overview["discovery"]["state"] == "failed"
-    assert "not a qSearch report" in overview["discovery"]["error"]
+    assert overview["discovery"]["state"] == "complete"
     assert (foreign / "keep.txt").read_text() == "user data"
-    assert [p.name for p in foreign.parent.iterdir()] == ["automatic"]
+    names = sorted(p.name for p in foreign.parent.iterdir())
+    assert names[0] == "automatic" and names[1].startswith("qsearch-") and len(names) == 2
 
 
 def test_watch_folder_rules(desktop, tmp_path, monkeypatch):
@@ -985,6 +990,7 @@ def test_a_helper_blocked_by_windows_policy_is_reported_in_plain_words(monkeypat
 
 def test_a_blocked_scanner_fails_the_run_with_that_message(desktop, monkeypatch, tmp_path):
     monkeypatch.setattr(veloce_desktop.subprocess, "run", _blocked)
+    monkeypatch.setattr(veloce_desktop.subprocess, "Popen", _blocked)
     monkeypatch.setattr(desktop, "_agent_cbom_file", lambda *_: None)
     desktop._run_discovery(tmp_path / "qsearch.exe")
     assert desktop.discovery["state"] == "failed"

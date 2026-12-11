@@ -31,8 +31,39 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
+
+try:  # imported as desktop.veloce_desktop (tests) ...
+    from .veloce_connect.cbom import asset_kind, build_cbom
+    from .veloce_connect.history import History, RunLock, lock_owner
+    from .veloce_connect.procs import pid_alive, terminate_pid
+    from .veloce_connect.http import HttpClient
+    from .veloce_connect.model import PRIORITY_ORDER, RISK_ORDER, Run, load_run
+    from .veloce_connect.ostask import LEGACY_INTERVALS, MAX_REPEAT, OsScheduler, TaskStatus
+    from .veloce_connect.records import build_records
+    from .veloce_connect.secrets import SecretStore, resolve as resolve_secret
+    from .veloce_connect import tlsprobe
+    from .veloce_connect.sinks.cbom_file import CbomFileSink
+    from .veloce_connect.sinks.r2 import R2Sink
+    from .veloce_connect.sinks.sentinel import CLOUDS as SENTINEL_CLOUDS, SentinelSink
+    from .veloce_connect.sinks.sonarqube import SonarQubeSink
+    from .veloce_connect.sinks.splunk import SplunkHecSink
+except ImportError:  # ... or run as a script / PyInstaller entry point
+    from veloce_connect.cbom import asset_kind, build_cbom
+    from veloce_connect.history import History, RunLock, lock_owner
+    from veloce_connect.procs import pid_alive, terminate_pid
+    from veloce_connect.http import HttpClient
+    from veloce_connect.model import PRIORITY_ORDER, RISK_ORDER, Run, load_run
+    from veloce_connect.ostask import LEGACY_INTERVALS, MAX_REPEAT, OsScheduler, TaskStatus
+    from veloce_connect.records import build_records
+    from veloce_connect.secrets import SecretStore, resolve as resolve_secret
+    from veloce_connect import tlsprobe
+    from veloce_connect.sinks.cbom_file import CbomFileSink
+    from veloce_connect.sinks.r2 import R2Sink
+    from veloce_connect.sinks.sentinel import CLOUDS as SENTINEL_CLOUDS, SentinelSink
+    from veloce_connect.sinks.sonarqube import SonarQubeSink
+    from veloce_connect.sinks.splunk import SplunkHecSink
 
 
 APP_VERSION = "1.4.0"
@@ -55,7 +86,6 @@ KEX_MESSAGE_PATTERN = re.compile(
 KEX_HANDLE_PATTERN = re.compile(r"vlk-[0-9a-f]{32}")
 KEX_OFFER_FIELDS = ("algorithm", "standard", "elapsed_us", "public_key_bytes",
                     "public_key_sha256", "message")
-# Automatic discovery (spec 4.8): at launch, then daily while the app runs.
 # Scan schedule (spec 4.8): how often automatic discovery repeats. The client
 # sets the interval; these are the default and the accepted range.
 SCHEDULE_UNITS = {"minutes": 60, "hours": 3600, "days": 86400, "weeks": 604800}
@@ -63,6 +93,38 @@ SCHEDULE_DEFAULT = {"enabled": True, "every": 24, "unit": "hours"}
 SCHEDULE_MIN_SECONDS = 15 * 60
 SCHEDULE_MAX_SECONDS = 366 * 86400
 SCHEDULER_TICK_SECONDS = 30.0
+# Once a schedule is saved, an operating-system task (ostask.py) also runs
+# it while the application is closed; the in-app timer then stands aside.
+# Every run is a dated report folder; the newest KEEP_REPORTS are kept (a
+# whole-disk report is about 55 MB). Run summaries for the trend are smaller.
+REPORT_PREFIX = "qsearch-"
+KEEP_REPORTS = 10
+HISTORY_RUNS = 200
+TREND_POINTS = 30
+MAX_UI_CHANGES = 50
+SCAN_LOCK_MAX_AGE = 6 * 3600
+EXTRA_REPORT_FILES = ("scan-summary.txt", "changes.json", "cbom.qsearch.cdx.json", "tls-check.json")
+TRIGGER_LABELS = {
+    "scheduled": "schedule (background task)", "schedule": "schedule (Veloce open)",
+    "first": "first scan",
+    "launch": "Veloce Desktop start", "manual": "Scan now", "activation": "API key activation",
+    "folders": "scan scope change",
+}
+# Where "Migrate" sends the CBOM. Secrets are stored apart (Windows DPAPI).
+INTEGRATION_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    "splunk": {"url": "", "index": "", "verify_tls": True, "ca_file": "", "auto": False},
+    "sentinel": {"cloud": "public", "tenant_id": "", "client_id": "", "ingestion_endpoint": "",
+                 "dcr_immutable_id": "", "stream_name": "Custom-VeloceQSearch", "auto": False},
+    "sonarqube": {"project_dir": "", "include_pqc_ready": False, "auto": False},
+    "cbom": {"output_dir": "", "auto": False},
+    "r2": {"account_id": "", "bucket": "", "access_key_id": "", "prefix": "veloce", "endpoint": "",
+           "verify_tls": True, "auto": False},
+}
+INTEGRATION_SECRETS = {"splunk": "splunk_token", "sentinel": "sentinel_client_secret",
+                       "r2": "r2_secret_access_key"}
+INTEGRATION_SECRET_ENV = {"splunk": "VELOCE_SPLUNK_HEC_TOKEN",
+                          "sentinel": "VELOCE_SENTINEL_CLIENT_SECRET",
+                          "r2": "VELOCE_R2_SECRET_ACCESS_KEY"}
 REPORT_FILES = (
     "findings.json", "findings.csv", "cbom.cdx.json", "evaluation.json",
     "m2302-inventory.json", "m2302-inventory.csv", "executive-summary.txt",
@@ -162,6 +224,13 @@ def find_tool(name: str, env_name: str) -> Optional[Path]:
         exe_dir / executable,
         root / "build" / "bin" / executable,
     ])
+    if os.name == "nt" and name == "qsearch":
+        # The scanner of an installed Veloce Desktop, for runs from source and
+        # for the scheduled task (which does not inherit a terminal's
+        # variables). Only qsearch: the CLI there belongs to that install.
+        for base in (os.environ.get("ProgramW6432"), os.environ.get("ProgramFiles")):
+            if base:
+                candidates.append(Path(base) / "Veloce" / "_internal" / "bin" / executable)
     on_path = shutil.which(executable)
     if on_path:
         candidates.append(Path(on_path))
@@ -478,29 +547,75 @@ def summarize_runtime_records(document: Dict[str, Any]) -> List[Dict[str, str]]:
     return rows
 
 
-def load_report(report_dir: Path) -> Dict[str, Any]:
-    """Build the page model from one qSearch report directory (spec 4.8)."""
+def load_report(report_dir: Path, exclude_dirs: Sequence[str] = ()) -> Dict[str, Any]:
+    """Build the page model from one qSearch report directory (spec 4.8).
+
+    Counts, readiness, assets and findings come from the filtered run:
+    findings inside earlier qSearch reports and this application's own
+    output files are left out (exclude_dirs adds the reports folder)."""
     findings = _read_json(report_dir / "findings.json")
     evaluation = _read_json(report_dir / "evaluation.json")
     if findings is None or evaluation is None:
         raise RuntimeError("the qSearch report is incomplete")
-    result = summarize_findings(findings)
-    assets = [a for a in evaluation.get("assets", []) if isinstance(a, dict)]
+    run = load_run(report_dir, exclude_dirs=exclude_dirs)
+    summary = run.summary()
+    blind = [b for b in evaluation.get("blind_spots", []) if isinstance(b, dict)]
+    counts = {
+        "total": summary["findings_total"],
+        "quantum_vulnerable": summary["quantum_vulnerable"],
+        "pqc_ready": summary["pqc_ready"],
+        "context": summary["context"],
+        "high_risk": summary["high_risk"],
+        "blind_spots": len(blind),
+        "assets": len(run.assets),
+    }
+    classified = counts["quantum_vulnerable"] + counts["pqc_ready"]
+    page_findings = [{
+        "algorithm": f.algorithm, "classification": f.classification,
+        "risk": f.risk or "info", "asset": f.asset, "evidence": f.evidence,
+        "service": f.service, "priority": f.priority, "target": f.target,
+        "collector": f.collector,
+    } for f in run.findings[:MAX_UI_FINDINGS]]
+    # Names only in comments or documentation, listed after the real
+    # findings when there is room, and never counted.
+    page_findings += [{
+        "algorithm": f.algorithm, "classification": "mentioned only", "risk": "info",
+        "asset": f.asset, "evidence": f.evidence, "service": "comment or documentation",
+        "priority": "none", "target": "", "collector": f.collector,
+    } for f in run.mentions[:max(0, MAX_UI_FINDINGS - len(page_findings))]]
+    by_algorithm: Dict[str, int] = {}
+    for f in run.findings:
+        by_algorithm[f.algorithm] = by_algorithm.get(f.algorithm, 0) + 1
+    top = sorted(by_algorithm.items(), key=lambda item: (-item[1], item[0]))[:10]
     cbom = _read_json(report_dir / "cbom.cdx.json") or {}
     inventory = _read_json(report_dir / "m2302-inventory.json") or {}
-    result.update({
+    assets = _page_assets(run.assets)
+    hints = [f"{f.algorithm}. {f.detail[:1].upper()}{f.detail[1:]}" for f in run.findings
+             if f.algorithm.startswith("TLS (Windows Schannel): classical")][:1]
+    return {
+        "scan_id": run.scan_id,
+        "scan_root": str(findings.get("scan_root", "")),
+        "files_scanned": int(findings.get("files_scanned", 0) or 0),
+        "counts": counts,
+        "top_algorithms": [{"algorithm": n, "count": c} for n, c in top],
+        "findings": page_findings,
+        "findings_truncated": len(run.findings) > MAX_UI_FINDINGS,
+        "findings_shown": min(len(run.findings), MAX_UI_FINDINGS),
+        "excluded_report_findings": run.excluded_report_findings,
+        "mentions": len(run.mentions),
         "generated_unix": int(findings.get("generated_unix", 0) or 0),
         "tool_version": str(findings.get("tool_version", "")),
         "evaluation": {
-            "counts": evaluation.get("counts", {}),
-            "priorities": evaluation.get("priorities", {}),
-            "readiness_percent": evaluation.get("readiness_percent"),
+            "counts": counts,
+            "priorities": {"P1": summary["priority_p1"], "P2": summary["priority_p2"],
+                           "P3": summary["priority_p3"]},
+            "readiness_percent": summary["readiness_percent"] if classified else None,
             "readiness_basis": str(evaluation.get("readiness_basis", "")),
             "rule_version": str(evaluation.get("rule_version", "")),
         },
         "assets": [{
             "name": str(a.get("name", "")),
-            "asset_type": str(a.get("asset_type", "")),
+            "asset_type": _asset_type_label(a),
             "classification": str(a.get("classification", "context")),
             "risk": str(a.get("risk", "info")),
             "priority": str(a.get("priority", "none")),
@@ -511,22 +626,249 @@ def load_report(report_dir: Path) -> Dict[str, Any]:
             "locations": [str(v) for v in a.get("locations", [])][:5],
         } for a in assets[:MAX_UI_ASSETS]],
         "assets_truncated": len(assets) > MAX_UI_ASSETS,
+        "hints": hints,
         "blind_spots": [
             {"asset": str(b.get("asset", "")),
-             "limitation": str(b.get("limitation", ""))}
-            for b in evaluation.get("blind_spots", []) if isinstance(b, dict)],
+             "limitation": str(b.get("limitation", ""))} for b in blind],
         "runtime_records": summarize_runtime_records(findings),
         "cbom": {
             "format": str(cbom.get("bomFormat", "")),
             "spec_version": str(cbom.get("specVersion", "")),
             "components": len(cbom.get("components", []) or []),
+            "serial_number": str(cbom.get("serialNumber", "")),
+            # Rebuilt by Veloce Desktop: only for a qSearch before 1.4.
+            "enriched": (report_dir / "cbom.qsearch.cdx.json").is_file(),
         },
         "m2302_entries": len(inventory.get("entries", []) or []),
-        "outputs": [name for name in REPORT_FILES
+        "outputs": [name for name in REPORT_FILES + EXTRA_REPORT_FILES
                     if (report_dir / name).is_file()],
         "output": str(report_dir),
-    })
-    return result
+    }
+
+
+CNG_PREFIX = "Windows CNG algorithm: "
+
+
+def _page_assets(assets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The qSearch page shows the algorithms registered with Windows CNG as
+    one row per status; findings and the CBOM keep each one."""
+    out: List[Dict[str, Any]] = []
+    groups: Dict[str, Dict[str, Any]] = {}
+    for a in assets:
+        name = str(a.get("name", ""))
+        if not name.startswith(CNG_PREFIX):
+            out.append(a)
+            continue
+        cls = str(a.get("classification", "context"))
+        group = groups.get(cls)
+        if group is None:
+            group = groups[cls] = dict(a, occurrences=0, locations=[], _targets=[])
+            out.append(group)
+        group["locations"].append(name[len(CNG_PREFIX):])
+        group["occurrences"] += 1
+        group["_targets"].append(str(a.get("target", "")))
+        group["priority"] = min(group.get("priority", "none"), a.get("priority", "none"),
+                                key=lambda p: PRIORITY_ORDER.get(p, 9))
+        group["risk"] = min(group.get("risk", "info"), a.get("risk", "info"),
+                            key=lambda r: RISK_ORDER.get(r, 9))
+    for cls, group in groups.items():
+        names = group["locations"]
+        shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+        group["name"] = f"Windows CNG: {len(names)} registered ({shown})"
+        targets = sorted({t for t in group.pop("_targets") if t})
+        group["target"] = targets[0] if len(targets) == 1 else (
+            "per algorithm (see the CBOM)" if targets else "")
+    return out
+
+
+def _asset_type_label(asset: Dict[str, Any]) -> str:
+    kind = asset_kind(asset)
+    if kind == "policy":
+        return "host setting"
+    if kind == "library":
+        return "library"
+    return str(asset.get("asset_type", "")) or kind
+
+
+def _integration_configured(target: str, values: Dict[str, Any],
+                            has_secret: Optional[bool]) -> bool:
+    if target == "splunk":
+        return bool(values.get("url")) and bool(has_secret)
+    if target == "sentinel":
+        return all(values.get(k) for k in ("tenant_id", "client_id", "ingestion_endpoint",
+                                           "dcr_immutable_id")) and bool(has_secret)
+    if target == "sonarqube":
+        return bool(values.get("project_dir"))
+    if target == "r2":
+        return (bool(values.get("account_id") or values.get("endpoint")) and bool(values.get("bucket"))
+                and bool(values.get("access_key_id")) and bool(has_secret))
+    return bool(values.get("output_dir"))
+
+
+def _local_time(unix: int) -> str:
+    moment = time.localtime(unix or time.time())
+    offset = time.strftime("%z", moment)
+    if len(offset) == 5:
+        offset = f"UTC{offset[:3]}:{offset[3:]}"
+    zone = time.strftime("%Z", moment)
+    return time.strftime("%Y-%m-%d %H:%M:%S", moment) + f" {zone} ({offset})".replace(" ()", "")
+
+
+_QSEARCH_USAGE: Dict[Tuple[str, float], str] = {}
+
+
+def _qsearch_supports(qsearch: Path, option: str) -> bool:
+    """Whether this qSearch build lists `option` in its usage text."""
+    try:
+        key = (str(qsearch), qsearch.stat().st_mtime)
+    except OSError:
+        return False
+    if key not in _QSEARCH_USAGE:
+        try:
+            done = subprocess.run([str(qsearch), "scan"], capture_output=True, text=True,
+                                  timeout=30, check=False, **_subprocess_kwargs())
+            _QSEARCH_USAGE[key] = (done.stdout or "") + (done.stderr or "")
+        except (OSError, subprocess.TimeoutExpired):
+            _QSEARCH_USAGE[key] = ""
+    return option in _QSEARCH_USAGE[key]
+
+
+def _modern_cbom(cbom: Dict[str, Any]) -> bool:
+    """A CBOM from qSearch 1.4 or later: serial number, bom-ref on every
+    component (the CycloneDX 1.6 interoperability rules)."""
+    components = cbom.get("components")
+    return (cbom.get("specVersion") == "1.6" and bool(cbom.get("serialNumber"))
+            and isinstance(components, list) and bool(components)
+            and all(isinstance(c, dict) and c.get("bom-ref") for c in components))
+
+
+def _append_findings(path: Path, extra: List[Dict[str, Any]]) -> None:
+    if not extra:
+        return
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["findings"] = list(doc.get("findings", [])) + extra
+    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def tls_summary_text(results: Sequence[Dict[str, Any]]) -> str:
+    if not results:
+        return ""
+    lines = ["", "External TLS check (post-quantum key exchange)"]
+    for r in results:
+        if not r.get("ok"):
+            lines.append(f"  {r['endpoint']}: not checked ({r.get('error')})")
+        elif r.get("post_quantum"):
+            lines.append(f"  {r['endpoint']}: READY - {r['tls_version']}, {r['group']}")
+        else:
+            lines.append(f"  {r['endpoint']}: NOT READY - {r.get('tls_version')}, "
+                         f"{r.get('group') or 'classical key exchange'}")
+    return "\n".join(lines) + "\n"
+
+
+def scan_summary_text(run: Run, diff: Dict[str, Any], trigger: str,
+                      folder: str, skipped: Sequence[str] = (), cbom_rebuilt: bool = False) -> str:
+    """scan-summary.txt: the dated, human-readable front page of a report."""
+    s = run.summary()
+    lines = [
+        "Veloce qSearch scan report",
+        "Lightrider Inc | Veloce PQC SDK",
+        "",
+        f"Date and time:    {_local_time(run.generated_unix)}",
+        f"UTC:              {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(run.generated_unix))}",
+        f"Computer:         {run.host}",
+        f"Scan ID:          {run.scan_id}",
+        f"Started by:       {TRIGGER_LABELS.get(trigger, trigger)}",
+        f"Report folder:    {folder}",
+        f"Scope:            {run.scan_root}",
+        f"Files scanned:    {run.files_scanned}",
+        "",
+        f"Findings:         {s['findings_total']}",
+        f"Quantum-vulnerable: {s['quantum_vulnerable']} (high risk {s['high_risk']})",
+        f"PQC-ready:        {s['pqc_ready']}",
+        f"PQC readiness:    {s['readiness_percent']}%",
+        f"Migration priority: P1 {s['priority_p1']} | P2 {s['priority_p2']} | P3 {s['priority_p3']}",
+    ]
+    if run.excluded_report_findings:
+        lines.append(f"Not counted:      {run.excluded_report_findings} findings inside earlier "
+                     "qSearch reports and Veloce output files")
+    if skipped:
+        lines.append("Folders not found: " + ", ".join(skipped))
+    lines += ["", "Changes since the previous scan"]
+    if diff.get("baseline"):
+        lines.append("  First scan on this computer: stored as the baseline.")
+    else:
+        lines += [
+            f"  Previous scan:  {diff.get('previous_scan_id')}",
+            f"  New findings:   {diff.get('new_findings', 0)}",
+            f"  Resolved:       {diff.get('resolved_findings', 0)}",
+            f"  Readiness:      {diff.get('readiness_delta', 0):+d} points",
+        ]
+        if diff.get("new_algorithms"):
+            lines.append("  New algorithms: " + ", ".join(diff["new_algorithms"]))
+        if diff.get("removed_algorithms"):
+            lines.append("  No longer seen: " + ", ".join(diff["removed_algorithms"]))
+        for item in diff.get("new", [])[:20]:
+            where = f"{item.get('location')}:{item.get('line')}" if item.get("line") else item.get("location")
+            lines.append(f"    + [{item.get('priority')}] {item.get('algorithm')}  {where}")
+    lines += [
+        "",
+        "Files",
+        "  scan-summary.txt        this page",
+        "  cbom.cdx.json           CycloneDX 1.6 CBOM"
+        + (" (rebuilt by Veloce Desktop from the findings)" if cbom_rebuilt else " (written by qSearch)"),
+    ] + (["  cbom.qsearch.cdx.json   the CBOM as this older qSearch wrote it"] if cbom_rebuilt else []) + [
+        "  changes.json            changes since the previous scan",
+        "  findings.json           every finding (canonical)",
+        "  m2302-inventory.json/.csv  OMB M-23-02 inventory items",
+        "  evaluation.json, findings.csv, workbook-*.csv, executive-summary.txt, qsearch-run.log",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _wait_for_scan(proc: "subprocess.Popen", stop_requested) -> Tuple[str, str]:
+    """Wait for qSearch; after Stop scan, wait for the process only (a helper
+    it started may hold its output open) and kill it if it does not end."""
+    stop_seen: Optional[float] = None
+    while True:
+        try:
+            return proc.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        if not stop_requested():
+            continue
+        stop_seen = stop_seen or time.time()
+        if proc.poll() is None and time.time() - stop_seen > 5:
+            proc.kill()
+        if proc.poll() is not None:
+            for stream in (proc.stdout, proc.stderr):
+                try:
+                    if stream:
+                        stream.close()
+                except OSError:
+                    pass
+            return "", ""
+
+
+class ScanStopped(RuntimeError):
+    """Stop scan was pressed while this scan ran."""
+
+
+class _ScanLog:
+    """Append-only log of scheduled runs (no window to show errors in)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def write(self, message: str) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self.path.is_file() and self.path.stat().st_size > 2 * 1024 * 1024:
+                os.replace(self.path, self.path.with_suffix(".log.1"))
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+        except OSError:
+            pass
 
 
 class DesktopService:
@@ -547,6 +889,12 @@ class DesktopService:
         self._scheduler: Optional[threading.Thread] = None
         self._scheduler_stop = threading.Event()
         self._license_check_running = False
+        # "Migrate" deliveries started from the page; status file writes.
+        self.delivery_job: Dict[str, Any] = {"state": "idle"}
+        # The running qSearch process of this application, for Stop scan.
+        self._scan_proc: Optional[subprocess.Popen] = None
+        self._stop_requested = False
+        self._status_lock = threading.Lock()
         # Key exchange (spec 6.4): the pending key pair of this computer when
         # it acts as initiator. The handle stays in this process.
         self._kex_lock = threading.Lock()
@@ -719,7 +1067,143 @@ class DesktopService:
         return Path.home() / "Documents" / "Veloce Reports"
 
     def automatic_report_dir(self) -> Path:
+        """The single report folder earlier versions rewrote on every run."""
         return self.report_root() / "automatic"
+
+    def _reports_index_path(self) -> Path:
+        return _user_state_dir() / "reports.json"
+
+    def _scan_state_path(self) -> Path:
+        return _user_state_dir() / "scan-state.json"
+
+    def _scan_lock(self) -> RunLock:
+        return RunLock(_user_state_dir() / "scan.lock", max_age_s=SCAN_LOCK_MAX_AGE)
+
+    def _scan_proc_path(self) -> Path:
+        return _user_state_dir() / "scan.proc"
+
+    def _background_scan_running(self) -> bool:
+        """Another process (the scheduled run) is scanning right now. A lock
+        left by a scan that was killed is cleared here."""
+        lock = _user_state_dir() / "scan.lock"
+        try:
+            age = time.time() - lock.stat().st_mtime
+        except OSError:
+            return False
+        owner = lock_owner(lock)
+        if owner == os.getpid():
+            return False  # this application's own scan: shown by its own state
+        if age < SCAN_LOCK_MAX_AGE and ((owner and pid_alive(owner)) or (not owner and age < 30)):
+            return True
+        self._clear_stale_scan()
+        return False
+
+    def _clear_stale_scan(self) -> None:
+        """Remove what a killed scan left: an orphaned qSearch, the lock."""
+        child = lock_owner(self._scan_proc_path())
+        if child and child != os.getpid():
+            terminate_pid(child)
+        for path in (self._scan_proc_path(), _user_state_dir() / "scan.lock"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    def stop_discovery(self) -> Dict[str, Any]:
+        """Stop scan: the scan this application runs, or a scheduled run."""
+        with self.state_lock:
+            proc = self._scan_proc
+            running_here = self.discovery["state"] == "running"
+            if running_here:
+                self._stop_requested = True
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            return {"stopped": "scan"}
+        if running_here:
+            return {"stopped": "scan"}  # between qSearch and publishing; stops there
+        if self._background_scan_running():
+            owner = lock_owner(_user_state_dir() / "scan.lock")
+            if owner and owner != os.getpid():
+                terminate_pid(owner)
+            self._clear_stale_scan()
+            self._record_attempt("stopped")
+            return {"stopped": "background"}
+        self._clear_stale_scan()
+        return {"stopped": None}
+
+    def _record_attempt(self, outcome: str, error: Optional[str] = None,
+                        trigger: Optional[str] = None) -> None:
+        """A run that did not complete still counts for the schedule, so a
+        stopped or failing scan is not restarted at once."""
+        state = self._scan_state()
+        state.update({"last_attempt_unix": int(time.time()), "last_outcome": outcome,
+                      "last_error": error})
+        if trigger:
+            state["last_trigger"] = trigger
+        try:
+            _write_private_json(self._scan_state_path(), state)
+        except OSError:
+            pass
+
+    def _last_run_unix(self) -> int:
+        """When the last scan ended: a finished, failed or stopped run of this
+        process or of the background task."""
+        state = self._scan_state()
+        with self.state_lock:
+            completed = int(self.discovery.get("completed_at") or 0)
+        return max(int(state.get("last_completed_unix", 0) or 0),
+                   int(state.get("last_attempt_unix", 0) or 0), completed)
+
+    def _history(self) -> History:
+        return History(_user_state_dir() / "history", retention=HISTORY_RUNS)
+
+    def _scan_state(self) -> Dict[str, Any]:
+        return _read_json(self._scan_state_path()) or {}
+
+    def latest_report_dir(self) -> Optional[Path]:
+        """Newest dated report this application wrote; else the old folder."""
+        index = _read_json(self._reports_index_path()) or {}
+        for entry in reversed(index.get("reports", [])):
+            path = Path(str(entry.get("path", "")))
+            if (path / "qsearch-run.log").is_file():
+                return path
+        legacy = self.automatic_report_dir()
+        return legacy if (legacy / "qsearch-run.log").is_file() else None
+
+    def _report_excludes(self) -> List[str]:
+        # Skipped folders too: a qSearch before --skip still scans them.
+        return [str(self.report_root()), str(_user_state_dir())] + self.skip_folders()
+
+    def skip_folders(self) -> List[str]:
+        settings = _read_json(self._settings_path()) or {}
+        folders = settings.get("skip_folders", [])
+        return [str(f) for f in folders if isinstance(f, str)][:MAX_WATCH_FOLDERS]
+
+    def set_skip_folder(self, action: str, path_value: str) -> List[str]:
+        """Folders inside the scan scope that qSearch does not scan (other
+        copies of a project, test data, the client's own tools)."""
+        folders = self.skip_folders()
+        if action == "add":
+            target = Path(path_value).expanduser()
+            if not path_value.strip() or not target.is_dir():
+                raise ValueError("Choose an existing folder to skip")
+            resolved = str(target.resolve())
+            if resolved not in folders:
+                if len(folders) >= MAX_WATCH_FOLDERS:
+                    raise ValueError(f"At most {MAX_WATCH_FOLDERS} folders can be skipped")
+                folders.append(resolved)
+        elif action == "remove":
+            folders = [f for f in folders if f != path_value]
+        else:
+            raise ValueError("action must be add or remove")
+        settings = _read_json(self._settings_path()) or {}
+        settings["skip_folders"] = folders
+        _write_private_json(self._settings_path(), settings)
+        self.maybe_auto_discover("folders")
+        return folders
 
     def watch_folders(self) -> List[str]:
         settings = _read_json(self._settings_path()) or {}
@@ -748,9 +1232,74 @@ class DesktopService:
         self.maybe_auto_discover("folders")
         return folders
 
+    # ------------------------------------------- external TLS check
+
+    def _tls_last_path(self) -> Path:
+        return _user_state_dir() / "tls-check.json"
+
+    def tls_endpoints(self) -> List[str]:
+        settings = _read_json(self._settings_path()) or {}
+        endpoints = settings.get("tls_endpoints", [])
+        return [str(e) for e in endpoints if isinstance(e, str)][:tlsprobe.MAX_ENDPOINTS]
+
+    def set_tls_endpoint(self, action: str, value: str) -> Dict[str, Any]:
+        endpoints = self.tls_endpoints()
+        if action == "add":
+            added = []
+            for part in re.split(r"[\s,;]+", value or ""):
+                if not part:
+                    continue
+                label = tlsprobe.endpoint_label(*tlsprobe.parse_endpoint(part))
+                if label not in endpoints and label not in added:
+                    added.append(label)
+            if not added:
+                raise ValueError("Enter a host name, for example www.example.com")
+            if len(endpoints) + len(added) > tlsprobe.MAX_ENDPOINTS:
+                raise ValueError(f"At most {tlsprobe.MAX_ENDPOINTS} endpoints can be checked")
+            endpoints += added
+        elif action == "remove":
+            endpoints = [e for e in endpoints if e != value]
+        else:
+            raise ValueError("action must be add or remove")
+        settings = _read_json(self._settings_path()) or {}
+        settings["tls_endpoints"] = endpoints
+        _write_private_json(self._settings_path(), settings)
+        return self.tls_state()
+
+    def tls_state(self) -> Dict[str, Any]:
+        last = _read_json(self._tls_last_path()) or {}
+        results = {r.get("endpoint"): r for r in last.get("results", []) if isinstance(r, dict)}
+        endpoints = self.tls_endpoints()
+        return {
+            "endpoints": [dict(results.get(e) or {}, endpoint=e) for e in endpoints],
+            "checked_unix": last.get("checked_unix"),
+        }
+
+    def run_tls_check(self, endpoints: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        endpoints = self.tls_endpoints() if endpoints is None else endpoints
+        results = tlsprobe.probe_all(endpoints)
+        if results:
+            _write_private_json(self._tls_last_path(),
+                                {"checked_unix": int(time.time()), "results": results})
+        return results
+
+    def check_tls_now(self) -> Dict[str, Any]:
+        if not self.tls_endpoints():
+            raise ValueError("Add a host name to check first")
+        self.run_tls_check()
+        return self.tls_state()
+
+    # ------------------------------------------------------ scan schedule
+    # One schedule (on/off, every N minutes/hours/days/weeks) drives both the
+    # in-app timer and, once saved, the operating-system task that scans
+    # while Veloce is closed (Windows Task Scheduler, systemd, launchd).
+
     def scan_schedule(self) -> Dict[str, Any]:
         """The stored scan schedule; anything unreadable is the default."""
-        stored = (_read_json(self._settings_path()) or {}).get("scan_schedule")
+        settings = _read_json(self._settings_path()) or {}
+        stored = settings.get("scan_schedule")
+        if not isinstance(stored, dict):
+            stored = self._legacy_schedule(settings)
         schedule = dict(SCHEDULE_DEFAULT)
         if isinstance(stored, dict):
             every, unit = stored.get("every"), stored.get("unit")
@@ -764,6 +1313,44 @@ class DesktopService:
             schedule["every"] * SCHEDULE_UNITS[schedule["unit"]])
         return schedule
 
+    @staticmethod
+    def _legacy_schedule(settings: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """A preset saved by an earlier build ("off", "30m" ... "daily")."""
+        old = settings.get("schedule")
+        interval = old.get("interval") if isinstance(old, dict) else None
+        if interval == "off":
+            return {"enabled": False, "every": 24, "unit": "hours"}
+        seconds = LEGACY_INTERVALS.get(interval or "")
+        if not seconds:
+            return None
+        if seconds < 3600:
+            return {"enabled": True, "every": seconds // 60, "unit": "minutes"}
+        return {"enabled": True, "every": seconds // 3600, "unit": "hours"}
+
+    @staticmethod
+    def _schedule_chosen(settings: Dict[str, Any]) -> bool:
+        """The client saved a schedule (the default alone registers no task)."""
+        old = settings.get("schedule")
+        return isinstance(settings.get("scan_schedule"), dict) or (
+            isinstance(old, dict) and bool(old.get("chosen")))
+
+    @staticmethod
+    def _background_record(settings: Dict[str, Any]) -> Dict[str, Any]:
+        record = settings.get("scan_schedule_background")
+        if isinstance(record, dict):
+            return record
+        old = settings.get("schedule")
+        return (old.get("background") or {}) if isinstance(old, dict) else {}
+
+    def _os_scheduler(self) -> OsScheduler:
+        runner = getattr(self, "os_runner", None)
+        kwargs: Dict[str, Any] = {"runner": runner} if runner else {}
+        if os.environ.get("VELOCE_BACKGROUND_TASK", "").strip() == "0":
+            # No operating-system task (administrators; the test suite):
+            # the schedule runs while Veloce is open.
+            kwargs["system"] = "disabled"
+        return OsScheduler(_user_state_dir(), **kwargs)
+
     def set_scan_schedule(self, enabled: Any, every: Any, unit: Any) -> Dict[str, Any]:
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be true or false")
@@ -775,23 +1362,116 @@ class DesktopService:
         if not SCHEDULE_MIN_SECONDS <= seconds <= SCHEDULE_MAX_SECONDS:
             raise ValueError("The interval must be between 15 minutes and "
                              "366 days")
+        scheduler = self._os_scheduler()
+        try:
+            status = scheduler.install(seconds) if enabled else scheduler.remove()
+        except Exception as exc:  # the schedule still runs while Veloce is open
+            status = TaskStatus(True, False, seconds, str(exc), scheduler.mechanism)
         settings = _read_json(self._settings_path()) or {}
         settings["scan_schedule"] = {
             "enabled": enabled, "every": every, "unit": unit}
+        settings["scan_schedule_background"] = dict(status.to_dict(), changed_unix=int(time.time()))
+        settings.pop("schedule", None)  # preset format of earlier builds
         _write_private_json(self._settings_path(), settings)
         # A shorter interval can make a scan due at once.
         self.maybe_auto_discover()
         return self._schedule_view()
 
-    def _schedule_view(self) -> Dict[str, Any]:
-        """The schedule with the time of the next automatic scan."""
+    def ensure_background_task(self) -> None:
+        """At launch: put back the background task of a saved schedule if it
+        was removed outside the application, points at another copy of the
+        application, or has another interval. A task in place keeps its
+        timing."""
+        settings = _read_json(self._settings_path()) or {}
+        if not self._schedule_chosen(settings):
+            return
         schedule = self.scan_schedule()
-        with self.state_lock:
-            completed = self.discovery.get("completed_at") or 0
-        schedule["next_due_unix"] = (
-            int(completed + schedule["interval_seconds"])
-            if schedule["enabled"] and completed else 0)
+        if not schedule["enabled"]:
+            return
+        seconds = schedule["interval_seconds"]
+        scheduler = self._os_scheduler()
+        previous = self._background_record(settings)
+        try:
+            if previous.get("registered") and previous.get("command") == scheduler.command \
+                    and previous.get("interval") == seconds and scheduler.is_registered():
+                return
+            status = scheduler.install(seconds)
+        except Exception as exc:  # launch boundary
+            status = TaskStatus(True, False, seconds, str(exc), scheduler.mechanism)
+        settings = _read_json(self._settings_path()) or {}
+        settings["scan_schedule"] = {k: schedule[k] for k in ("enabled", "every", "unit")}
+        settings["scan_schedule_background"] = status.to_dict()
+        settings.pop("schedule", None)
+        _write_private_json(self._settings_path(), settings)
+
+    def _background_owns_schedule(self) -> bool:
+        """The registered background task runs the schedule; the open
+        application then starts no scheduled scans of its own."""
+        settings = _read_json(self._settings_path()) or {}
+        return (self.scan_schedule()["enabled"] and self._schedule_chosen(settings)
+                and bool(self._background_record(settings).get("registered")))
+
+    def _schedule_view(self) -> Dict[str, Any]:
+        """The schedule with the time of the next scan and what ran last."""
+        schedule = self.scan_schedule()
+        settings = _read_json(self._settings_path()) or {}
+        background = self._background_record(settings)
+        seconds = schedule["interval_seconds"]
+        state = self._scan_state()
+        last = int(state.get("last_completed_unix", 0) or 0)
+        if not schedule["enabled"]:
+            next_due = 0
+        elif (self._background_owns_schedule() and background.get("start_unix")
+              and background.get("interval") == seconds and seconds <= MAX_REPEAT):
+            # The background task runs at its start time, then every interval.
+            start, now = int(background["start_unix"]), int(time.time())
+            next_due = start if now < start else start + ((now - start) // seconds + 1) * seconds
+        else:
+            last_run = self._last_run_unix()
+            next_due = int(last_run + seconds) if last_run else 0
+        schedule.update({
+            "next_due_unix": next_due,
+            "background": {
+                "registered": bool(background.get("registered")) and schedule["enabled"],
+                "mechanism": background.get("mechanism") or OsScheduler(_user_state_dir()).mechanism,
+                "detail": background.get("detail", ""),
+                "chosen": self._schedule_chosen(settings),
+            },
+            "last_completed_unix": last,
+            "last_trigger": state.get("last_trigger", ""),
+            "last_error": state.get("last_error"),
+            "last_outcome": state.get("last_outcome") if int(state.get("last_attempt_unix", 0) or 0) > last else None,
+            "last_attempt_unix": int(state.get("last_attempt_unix", 0) or 0),
+            "keep_reports": self._keep_reports(),
+            "report_bytes": self._latest_report_bytes(),
+        })
         return schedule
+
+    def set_keep_reports(self, count: Any) -> Dict[str, Any]:
+        """How many dated report folders to keep (older ones are deleted)."""
+        if isinstance(count, bool) or not isinstance(count, int) or not 2 <= count <= 500:
+            raise ValueError("Keep between 2 and 500 reports")
+        settings = _read_json(self._settings_path()) or {}
+        settings["keep_reports"] = count
+        _write_private_json(self._settings_path(), settings)
+        self._prune_reports()
+        return self._schedule_view()
+
+    def _latest_report_bytes(self) -> int:
+        latest = self.latest_report_dir()
+        if latest is None:
+            return 0
+        try:
+            return sum(p.stat().st_size for p in latest.iterdir() if p.is_file())
+        except OSError:
+            return 0
+
+    def _keep_reports(self) -> int:
+        settings = _read_json(self._settings_path()) or {}
+        try:
+            return max(2, min(500, int(settings.get("keep_reports", KEEP_REPORTS))))
+        except (TypeError, ValueError):
+            return KEEP_REPORTS
 
     def start_scheduler(self) -> None:
         """Run the scan schedule for as long as this process lives. Scans do
@@ -816,25 +1496,74 @@ class DesktopService:
             except Exception:  # background boundary; the next tick retries
                 pass
 
+    # ----------------------------------------------------- scan reports
+
     def _load_cached_result(self) -> None:
-        """Show the previous automatic report at launch while a new run starts."""
+        """Show the previous report at launch while a new run starts."""
         with self.state_lock:
             if self._cache_loaded:
                 return
             self._cache_loaded = True
+        self._reload_latest()
+
+    def _reload_latest(self) -> None:
+        latest = self.latest_report_dir()
+        if latest is None:
+            return
         try:
-            result = load_report(self.automatic_report_dir())
+            result = load_report(latest, self._report_excludes())
         except (RuntimeError, OSError, ValueError):
             return
+        result["changes"] = self._changes_for(result.get("scan_id"))
         with self.state_lock:
-            if self.discovery_result is None:
-                self.discovery_result = result
-                if self.discovery["state"] == "idle":
-                    self.discovery["completed_at"] = (
-                        result.get("generated_unix") or None)
+            self.discovery_result = result
+            if self.discovery["state"] in ("idle", "complete"):
+                self.discovery["completed_at"] = (
+                    self._scan_state().get("last_completed_unix")
+                    or result.get("generated_unix") or None)
+
+    def _pick_up_background_results(self) -> None:
+        """A scheduled run (app closed or not) wrote a newer report."""
+        state = self._scan_state()
+        with self.state_lock:
+            shown = (self.discovery_result or {}).get("scan_id")
+            running = self.discovery["state"] == "running"
+        if state.get("last_scan_id") and state["last_scan_id"] != shown and not running:
+            self._reload_latest()
+
+    def _changes_for(self, scan_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        history = self._history()
+        diff = history.load_diff(scan_id) if scan_id else None
+        if not diff:
+            return None
+        trend = []
+        for summary in history.trend()[-TREND_POINTS:]:
+            trend.append({k: summary.get(k) for k in (
+                "scan_id", "generated_unix", "readiness_percent",
+                "quantum_vulnerable", "pqc_ready", "findings_total")})
+        previous = None
+        if diff.get("previous_scan_id"):
+            try:
+                previous = history.load_summary(diff["previous_scan_id"]).get("generated_unix")
+            except (OSError, ValueError):
+                previous = None
+        return {
+            "baseline": bool(diff.get("baseline")),
+            "previous_generated_unix": previous,
+            "new_findings": diff.get("new_findings", 0),
+            "resolved_findings": diff.get("resolved_findings", 0),
+            "new_algorithms": diff.get("new_algorithms", [])[:40],
+            "removed_algorithms": diff.get("removed_algorithms", [])[:40],
+            "readiness_delta": diff.get("readiness_delta", 0),
+            "new_by_classification": diff.get("new_by_classification", {}),
+            "algorithm_changes": diff.get("algorithm_changes", [])[:12],
+            "new": diff.get("new", [])[:MAX_UI_CHANGES],
+            "resolved": diff.get("resolved", [])[:MAX_UI_CHANGES],
+            "trend": trend,
+        }
 
     def start_discovery(self, trigger: str) -> Dict[str, Any]:
-        """Start one automatic qSearch run unless one is already running."""
+        """Start one qSearch run unless one is already running."""
         if not self.license_status()["qsearch_enabled"]:
             raise RuntimeError("qSearch is locked until a Lightrider API key "
                                "is active")
@@ -844,12 +1573,18 @@ class DesktopService:
         with self.state_lock:
             if self.discovery["state"] == "running":
                 return dict(self.discovery)
+            if self._background_scan_running():
+                # The scheduled run finishes the work; its report is picked up.
+                return {"state": "running", "trigger": "background",
+                        "started_at": None, "completed_at": None, "error": None,
+                        "skipped_folders": []}
+            self._stop_requested = False
             self.discovery = {
                 "state": "running", "trigger": trigger,
                 "started_at": time.time(), "completed_at": None,
                 "error": None, "skipped_folders": []}
             snapshot = dict(self.discovery)
-        threading.Thread(target=self._run_discovery, args=(qsearch,),
+        threading.Thread(target=self._run_discovery, args=(qsearch, trigger),
                          daemon=True, name="qsearch-auto").start()
         return snapshot
 
@@ -857,31 +1592,36 @@ class DesktopService:
         """Run discovery when it is due: on activation, when the watched
         folders change, when no report exists yet, and when the scan schedule
         says so. A scan that came due while the application was closed runs
-        at the next launch."""
+        at the next launch, unless the background task runs the schedule."""
         if not self.license_status()["qsearch_enabled"]:
             return
         if find_tool("qsearch", "VELOCE_QSEARCH") is None:
             return
         self._load_cached_result()  # the previous report dates the next scan
+        schedule = self.scan_schedule()
+        background_owns = self._background_owns_schedule()
+        last = self._last_run_unix()
         with self.state_lock:
             if self.discovery["state"] == "running":
                 # A folder change during a run is picked up by one more run.
                 self._rescan_pending = trigger == "folders" or self._rescan_pending
                 return
-            completed = self.discovery.get("completed_at") or 0
-            schedule = self.scan_schedule()
             now = time.time()
             if trigger in ("activation", "folders"):
                 reason = trigger
             elif not schedule["enabled"]:
                 return
-            elif not completed:
+            elif not last:
                 reason = "first"
-            elif (now - completed >= schedule["interval_seconds"]
-                  or completed > now + 60):  # the clock was set back
+            elif background_owns:
+                return  # the operating-system task runs the schedule
+            elif (now - last >= schedule["interval_seconds"]
+                  or last > now + 60):  # the clock was set back
                 reason = "schedule"
             else:
                 return
+        if self._background_scan_running():
+            return
         try:
             self.start_discovery(reason)
         except RuntimeError:
@@ -907,12 +1647,17 @@ class DesktopService:
         target.write_text(completed.stdout, encoding="utf-8")
         return target
 
-    def _run_discovery(self, qsearch: Path) -> None:
-        final = self.automatic_report_dir()
-        staging = final.with_name(f".automatic-{uuid.uuid4().hex[:8]}")
+    def _perform_scan(self, qsearch: Path, trigger: str) -> Tuple[Path, Run, Dict[str, Any], Dict[str, Any], List[str]]:
+        """Run qSearch into a staging folder, then publish it as a dated report:
+        filtered counts, CycloneDX 1.6 CBOM, history entry, scan-summary.txt."""
+        root = self.report_root()
+        root.mkdir(parents=True, exist_ok=True)
+        # The caller holds the scan lock: staging folders left by a scan that
+        # was killed are not in use any more.
+        for leftover in root.glob(".qsearch-staging-*"):
+            shutil.rmtree(leftover, ignore_errors=True)
+        staging = root / f".qsearch-staging-{uuid.uuid4().hex[:8]}"
         skipped: List[str] = []
-        error: Optional[str] = None
-        result: Optional[Dict[str, Any]] = None
         try:
             staging.mkdir(parents=True, exist_ok=True)
             command = [str(qsearch), "auto", "--out", str(staging), "--quiet"]
@@ -921,6 +1666,9 @@ class DesktopService:
                     command += ["--root", folder]
                 else:
                     skipped.append(folder)
+            if self.skip_folders() and _qsearch_supports(qsearch, "--skip"):
+                for folder in self.skip_folders():
+                    command += ["--skip", folder]
             # Manually collected OMB M-23-02 items, when the client keeps
             # them in this file (docs/cisa-acdi-alignment.md).
             profile = self.report_root() / "inventory-profile.json"
@@ -929,39 +1677,207 @@ class DesktopService:
             agent_cbom = self._agent_cbom_file(staging)
             if agent_cbom is not None:
                 command += ["--merge-agent-cbom", str(agent_cbom)]
+            # External TLS check first: a qSearch that reads extra findings
+            # carries the results into every output (findings, CBOM,
+            # inventory); an older one gets them added afterwards.
+            tls_results = self.run_tls_check() if self.tls_endpoints() else []
+            extra_findings: Optional[Path] = None
+            tls_in_scan = bool(tls_results) and _qsearch_supports(qsearch, "--extra-findings")
+            if tls_in_scan:
+                extra_findings = _user_state_dir() / "external-findings.json"
+                _write_private_json(extra_findings, {"findings": tlsprobe.to_findings(tls_results)})
+                command += ["--extra-findings", str(extra_findings)]
+            kwargs = _subprocess_kwargs()
+            if os.name == "nt":
+                kwargs["creationflags"] = kwargs.get("creationflags", 0) | getattr(
+                    subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
             try:
-                completed = subprocess.run(
-                    command, capture_output=True, text=True, check=False,
-                    **_subprocess_kwargs())
+                proc = subprocess.Popen(
+                    command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, **kwargs)
             except OSError as exc:
-                raise launch_error(exc, qsearch.name) from exc
-            finally:
                 if agent_cbom is not None:
                     agent_cbom.unlink(missing_ok=True)
-            if completed.returncode != 0:
-                detail = completed.stderr.strip() or completed.stdout.strip()
-                raise RuntimeError(detail or f"qSearch exited {completed.returncode}")
+                raise launch_error(exc, qsearch.name) from exc
+            with self.state_lock:
+                self._scan_proc = proc
+            try:
+                self._scan_proc_path().write_text(str(proc.pid), encoding="utf-8")
+                stdout, stderr = _wait_for_scan(proc, lambda: self._stop_requested)
+            finally:
+                with self.state_lock:
+                    self._scan_proc = None
+                try:
+                    self._scan_proc_path().unlink()
+                except OSError:
+                    pass
+                if agent_cbom is not None:
+                    agent_cbom.unlink(missing_ok=True)
+                if extra_findings is not None:
+                    extra_findings.unlink(missing_ok=True)
+            if self._stop_requested:
+                raise ScanStopped("Scan stopped")
+            if proc.returncode != 0:
+                detail = (stderr or "").strip() or (stdout or "").strip()
+                raise RuntimeError(detail or f"qSearch exited {proc.returncode}")
             load_report(staging)  # refuse to publish an incomplete report
-            # Replace the previous automatic report, which this method wrote.
-            if (final / "qsearch-run.log").is_file():
-                shutil.rmtree(final)
-            elif final.exists():
-                raise RuntimeError(f"{final} exists and is not a qSearch report")
+            if self._stop_requested:
+                raise ScanStopped("Scan stopped")
+            if tls_results:
+                (staging / "tls-check.json").write_text(
+                    json.dumps({"checked_unix": int(time.time()), "results": tls_results}, indent=2) + "\n",
+                    encoding="utf-8")
+                if not tls_in_scan:
+                    _append_findings(staging / "findings.json", tlsprobe.to_findings(tls_results))
+
+            run = load_run(staging, exclude_dirs=self._report_excludes())
+            original = staging / "cbom.cdx.json"
+            cbom = _read_json(original) or {}
+            if not _modern_cbom(cbom):
+                # qSearch before 1.4 wrote a sparse CBOM: rebuild it here and
+                # keep its own beside it.
+                cbom = build_cbom(run)
+                if original.is_file():
+                    os.replace(original, staging / "cbom.qsearch.cdx.json")
+                original.write_text(json.dumps(cbom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            diff = self._history().record(run, extra={"trigger": trigger})
+            final = self._dated_report_dir(run.generated_unix)
+            (staging / "changes.json").write_text(
+                json.dumps(diff, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            (staging / "scan-summary.txt").write_text(
+                scan_summary_text(run, diff, trigger, final.name, skipped,
+                                  cbom_rebuilt=(staging / "cbom.qsearch.cdx.json").is_file())
+                + tls_summary_text(tls_results), encoding="utf-8")
             staging.rename(final)
-            result = load_report(final)
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        self._index_report(final, run)
+        self._prune_reports()
+        _write_private_json(self._scan_state_path(), {
+            "last_completed_unix": int(time.time()), "last_scan_id": run.scan_id,
+            "last_report": str(final), "last_trigger": trigger, "last_error": None})
+        return final, run, diff, cbom, skipped
+
+    def _dated_report_dir(self, generated_unix: int) -> Path:
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(generated_unix or time.time()))
+        base = self.report_root() / f"{REPORT_PREFIX}{stamp}"
+        candidate, n = base, 2
+        while candidate.exists():
+            candidate = base.with_name(f"{base.name}-{n}")
+            n += 1
+        return candidate
+
+    def _index_report(self, final: Path, run: Run) -> None:
+        index = _read_json(self._reports_index_path()) or {}
+        reports = [r for r in index.get("reports", []) if isinstance(r, dict)]
+        reports.append({"path": str(final), "scan_id": run.scan_id,
+                        "generated_unix": run.generated_unix,
+                        "created_unix": int(time.time())})
+        _write_private_json(self._reports_index_path(), {"reports": reports})
+
+    def _prune_reports(self) -> None:
+        """Keep the newest report folders this application wrote; never touch
+        anything else in the reports folder."""
+        index = _read_json(self._reports_index_path()) or {}
+        reports = [r for r in index.get("reports", []) if isinstance(r, dict)]
+        keep = self._keep_reports()
+        root = self.report_root().resolve()
+        survivors = []
+        for position, entry in enumerate(reports):
+            path = Path(str(entry.get("path", "")))
+            if position >= len(reports) - keep:
+                if path.exists():
+                    survivors.append(entry)
+                continue
+            try:
+                inside = path.resolve().parent == root
+            except OSError:
+                inside = False
+            if inside and path.name.startswith(REPORT_PREFIX) and (path / "qsearch-run.log").is_file():
+                shutil.rmtree(path, ignore_errors=True)
+        _write_private_json(self._reports_index_path(), {"reports": survivors})
+
+    def _run_discovery(self, qsearch: Path, trigger: str = "manual") -> None:
+        stopped = False
+        error: Optional[str] = None
+        result: Optional[Dict[str, Any]] = None
+        skipped: List[str] = []
+        delivery: Optional[Tuple[Run, Dict[str, Any], Dict[str, Any]]] = None
+        try:
+            with self._scan_lock():
+                final, run, diff, cbom, skipped = self._perform_scan(qsearch, trigger)
+            result = load_report(final, self._report_excludes())
+            result["changes"] = self._changes_for(run.scan_id)
+            delivery = (run, diff, cbom)
+        except ScanStopped:
+            stopped = True
+            self._record_attempt("stopped", trigger=trigger)
         except Exception as exc:  # background job boundary
             error = str(exc)
-            shutil.rmtree(staging, ignore_errors=True)
+            self._record_attempt("failed", error, trigger)
         with self.state_lock:
             if result is not None:
                 self.discovery_result = result
+            self._stop_requested = False
             self.discovery.update({
-                "state": "failed" if error else "complete",
+                "state": "stopped" if stopped else ("failed" if error else "complete"),
                 "completed_at": time.time(), "error": error,
                 "skipped_folders": skipped})
             pending, self._rescan_pending = self._rescan_pending, False
+        if delivery is not None:
+            threading.Thread(target=self.deliver_after_scan, args=delivery,
+                             daemon=True, name="integrations-auto").start()
         if pending:
             self.maybe_auto_discover("folders")
+
+    def scan_once(self, force: bool = False) -> int:
+        """`--scan-once`: the scheduled run. One scan, deliveries, exit.
+        Exit codes: 0 done or skipped, 1 scan failed, 3 locked, 4 no qSearch."""
+        log = _ScanLog(_user_state_dir() / "logs" / "scheduled-scan.log")
+        try:  # re-checks the key with Lightrider when a check is due
+            status = self.refresh_license()
+        except Exception as exc:  # network boundary: the stored verdict stands
+            log.write(f"key check failed: {exc}")
+            status = self.license_status()
+        if not status["qsearch_enabled"]:
+            log.write(f"skipped: qSearch is locked (key state {status.get('state')}: "
+                      f"{status.get('message', '')})")
+            return 3
+        schedule = self.scan_schedule()
+        if not force and not schedule["enabled"]:
+            log.write("skipped: automatic scans are off")
+            return 0
+        seconds = schedule["interval_seconds"]
+        last = self._last_run_unix()
+        # The task runs every interval (a schedule longer than 31 days is
+        # checked daily): skip when a scan already ran in this interval.
+        wait = seconds / 2 if seconds <= MAX_REPEAT else seconds - 3600
+        if not force and last and time.time() - last < wait:
+            log.write(f"skipped: last scan finished {int(time.time() - last)}s ago")
+            return 0
+        qsearch = find_tool("qsearch", "VELOCE_QSEARCH")
+        if qsearch is None:
+            log.write("failed: qSearch executable not found")
+            return 4
+        started = time.time()
+        try:
+            with self._scan_lock():
+                final, run, diff, cbom, _ = self._perform_scan(qsearch, "scheduled")
+        except RuntimeError as exc:
+            if "in progress" in str(exc):
+                log.write("skipped: another scan is running")
+                return 0
+            log.write(f"failed: {exc}")
+            self._record_attempt("failed", str(exc), "scheduled")
+            return 1
+        summary = run.summary()
+        log.write(f"scan {run.scan_id} -> {final} in {time.time() - started:.0f}s; "
+                  f"findings {summary['findings_total']}, readiness {summary['readiness_percent']}%, "
+                  f"new {diff.get('new_findings', 0)}, resolved {diff.get('resolved_findings', 0)}")
+        for item in self.deliver_after_scan(run, diff, cbom):
+            log.write(f"deliver {item['target']}: {'ok' if item['ok'] else 'FAILED'} {item['detail']}")
+        return 0
 
     def qsearch_overview(self) -> Dict[str, Any]:
         """Everything the qSearch page shows; starts due work as a side effect."""
@@ -969,10 +1885,14 @@ class DesktopService:
         license_status = self.license_status()
         enabled = license_status["qsearch_enabled"]
         if enabled:
+            self._load_cached_result()
+            self._pick_up_background_results()
             self.maybe_auto_discover()
         with self.state_lock:
             discovery = dict(self.discovery)
             result = self.discovery_result if enabled else None
+        if discovery["state"] != "running" and self._background_scan_running():
+            discovery.update({"state": "running", "trigger": "background"})
         schedule = self._schedule_view()
         discovery["next_due_unix"] = schedule["next_due_unix"]
         return {
@@ -982,8 +1902,210 @@ class DesktopService:
                 find_tool("qsearch", "VELOCE_QSEARCH") is not None,
             "discovery": discovery,
             "watch_folders": self.watch_folders() if enabled else [],
+            "skip_folders": self.skip_folders() if enabled else [],
+            "tls": self.tls_state() if enabled else None,
             "result": result,
+            "integrations": self.integrations_state() if enabled else None,
         }
+
+    # ------------------------------------------- integrations ("Migrate")
+
+    def _integrations_path(self) -> Path:
+        return _user_state_dir() / "integrations.json"
+
+    def _integration_status_path(self) -> Path:
+        return _user_state_dir() / "integrations-status.json"
+
+    def _secret_store(self) -> SecretStore:
+        return SecretStore(_user_state_dir())
+
+    def integration_settings(self) -> Dict[str, Dict[str, Any]]:
+        stored = _read_json(self._integrations_path()) or {}
+        out: Dict[str, Dict[str, Any]] = {}
+        for target, defaults in INTEGRATION_DEFAULTS.items():
+            values = dict(defaults)
+            saved = stored.get(target, {})
+            if isinstance(saved, dict):
+                for key, default in defaults.items():
+                    if key in saved and isinstance(saved[key], type(default)):
+                        values[key] = saved[key]
+            out[target] = values
+        if not out["cbom"]["output_dir"]:
+            out["cbom"]["output_dir"] = str(self.report_root() / "CBOM exports")
+        return out
+
+    def _secret(self, target: str) -> str:
+        name = INTEGRATION_SECRETS.get(target)
+        if not name:
+            return ""
+        try:
+            return resolve_secret(self._secret_store(), name, INTEGRATION_SECRET_ENV[target])
+        except OSError:
+            return ""
+
+    def integrations_state(self) -> Dict[str, Any]:
+        settings = self.integration_settings()
+        status = _read_json(self._integration_status_path()) or {}
+        targets = {}
+        for target, values in settings.items():
+            has_secret = bool(self._secret(target)) if target in INTEGRATION_SECRETS else None
+            targets[target] = {
+                "settings": values,
+                "has_secret": has_secret,
+                "configured": _integration_configured(target, values, has_secret),
+                "last": status.get(target),
+            }
+        with self.state_lock:
+            job = dict(self.delivery_job)
+        return {"targets": targets, "job": job}
+
+    def save_integration(self, target: str, values: Dict[str, Any],
+                         secret: Optional[str] = None, clear_secret: bool = False) -> Dict[str, Any]:
+        if target not in INTEGRATION_DEFAULTS:
+            raise ValueError("unknown integration " + target)
+        if not isinstance(values, dict):
+            raise ValueError("settings must be an object")
+        defaults = INTEGRATION_DEFAULTS[target]
+        clean: Dict[str, Any] = {}
+        for key, value in values.items():
+            if key not in defaults:
+                raise ValueError(f"unknown setting {key} for {target}")
+            if not isinstance(value, type(defaults[key])):
+                raise ValueError(f"{target}.{key} has the wrong type")
+            clean[key] = value.strip() if isinstance(value, str) else value
+        if target == "splunk" and clean.get("url") and not clean["url"].lower().startswith(("https://", "http://")):
+            raise ValueError("Splunk URL must start with https://")
+        if target == "sentinel" and clean.get("cloud") and clean["cloud"] not in SENTINEL_CLOUDS:
+            raise ValueError("Sentinel cloud must be public or usgov")
+        if target == "sentinel" and clean.get("ingestion_endpoint") and not clean["ingestion_endpoint"].lower().startswith("https://"):
+            raise ValueError("The ingestion endpoint must start with https://")
+        if target == "sonarqube" and clean.get("project_dir") and not Path(clean["project_dir"]).is_dir():
+            raise ValueError("Choose an existing project folder")
+        if target == "r2" and clean.get("account_id") and not re.fullmatch(r"[0-9a-fA-F]{32}", clean["account_id"]):
+            raise ValueError("The Cloudflare account ID is the 32-character ID shown on the R2 page")
+        if target == "r2" and clean.get("endpoint") and not clean["endpoint"].lower().startswith(("https://", "http://")):
+            raise ValueError("The endpoint must start with https:// (or http:// for a local test)")
+        stored = _read_json(self._integrations_path()) or {}
+        current = stored.get(target, {}) if isinstance(stored.get(target), dict) else {}
+        current.update(clean)
+        stored[target] = current
+        _write_private_json(self._integrations_path(), stored)
+        name = INTEGRATION_SECRETS.get(target)
+        if name and clear_secret:
+            self._secret_store().clear(name)
+        elif name and secret:
+            self._secret_store().set(name, secret.strip())
+        return self.integrations_state()
+
+    def _sink(self, target: str, interactive: bool = False):
+        values = self.integration_settings()[target]
+        client = HttpClient(verify_tls=values.get("verify_tls", True),
+                            ca_file=values.get("ca_file") or None,
+                            timeout_s=15 if interactive else 30,
+                            max_attempts=2 if interactive else 4)
+        if target == "splunk":
+            return SplunkHecSink(values["url"], self._secret("splunk"),
+                                 index=values["index"] or None, client=client)
+        if target == "sentinel":
+            return SentinelSink(values["tenant_id"], values["client_id"], self._secret("sentinel"),
+                                values["ingestion_endpoint"], values["dcr_immutable_id"],
+                                stream_name=values["stream_name"] or "Custom-VeloceQSearch",
+                                cloud=values["cloud"], client=client)
+        if target == "sonarqube":
+            return SonarQubeSink(values["project_dir"], include_pqc_ready=values["include_pqc_ready"])
+        if target == "r2":
+            return R2Sink(values["bucket"], values["access_key_id"], self._secret("r2"),
+                          account_id=values["account_id"], endpoint=values["endpoint"],
+                          prefix=values["prefix"], client=client)
+        return CbomFileSink(values["output_dir"], require_valid=True)
+
+    def test_integration(self, target: str) -> Dict[str, Any]:
+        if target not in INTEGRATION_DEFAULTS:
+            raise ValueError("unknown integration " + target)
+        try:
+            result = self._sink(target, interactive=True).test()
+        except ValueError as exc:
+            return {"target": target, "ok": False, "detail": str(exc)}
+        return {"target": target, "ok": result.ok, "detail": result.detail}
+
+    def _deliver(self, target: str, run: Run, diff: Optional[Dict[str, Any]],
+                 cbom: Dict[str, Any], findings_mode: str, interactive: bool) -> Dict[str, Any]:
+        started = time.time()
+        try:
+            sink = self._sink(target, interactive=interactive)
+            if target in ("splunk", "sentinel"):
+                result = sink.push(build_records(run, diff, findings_mode))
+            elif target == "sonarqube":
+                result = sink.push(run)
+            elif target == "r2":
+                summary = dict(run.summary(), scan_id=run.scan_id, host=run.host,
+                               generated_unix=run.generated_unix)
+                if diff:
+                    summary["changes"] = {k: v for k, v in diff.items() if not isinstance(v, (list, dict))}
+                result = sink.push(cbom, run.host, run.generated_unix, summary=summary)
+            else:
+                result = sink.push(cbom, run.host, run.generated_unix)
+            item = {"ok": result.ok, "detail": result.detail, "records": result.records,
+                    "files": result.files}
+        except Exception as exc:  # one broken target must not stop the others
+            item = {"ok": False, "detail": f"{type(exc).__name__}: {exc}", "records": 0, "files": []}
+        item.update({"target": target, "scan_id": run.scan_id, "at_unix": int(time.time()),
+                     "seconds": round(time.time() - started, 1), "mode": findings_mode})
+        with self._status_lock:
+            status = _read_json(self._integration_status_path()) or {}
+            status[target] = item
+            _write_private_json(self._integration_status_path(), status)
+        return item
+
+    def deliver_after_scan(self, run: Run, diff: Dict[str, Any],
+                           cbom: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Send a finished scan to every target with "After every scan" on.
+        A target whose last delivery failed gets the full actionable set
+        instead of only the changes, so nothing is lost."""
+        settings = self.integration_settings()
+        status = _read_json(self._integration_status_path()) or {}
+        results = []
+        for target, values in settings.items():
+            if not values.get("auto"):
+                continue
+            last = status.get(target) or {}
+            mode = "changes" if (last.get("ok", True) or not last) else "actionable"
+            results.append(self._deliver(target, run, diff, cbom, mode, interactive=False))
+        return results
+
+    def send_integrations(self, targets: List[str]) -> Dict[str, Any]:
+        """"Migrate": send the latest report to the chosen targets now."""
+        targets = [t for t in targets if t in INTEGRATION_DEFAULTS]
+        if not targets:
+            raise ValueError("Choose at least one destination")
+        latest = self.latest_report_dir()
+        if latest is None:
+            raise RuntimeError("No report yet. Run a scan first.")
+        with self.state_lock:
+            if self.delivery_job.get("state") == "running":
+                return dict(self.delivery_job)
+            self.delivery_job = {"state": "running", "targets": targets,
+                                 "started_unix": int(time.time()), "results": []}
+            snapshot = dict(self.delivery_job)
+
+        def work() -> None:
+            results = []
+            try:
+                run = load_run(latest, exclude_dirs=self._report_excludes())
+                diff = self._history().load_diff(run.scan_id)
+                cbom = _read_json(latest / "cbom.cdx.json") or build_cbom(run)
+                for target in targets:
+                    results.append(self._deliver(target, run, diff, cbom, "actionable", interactive=True))
+                error = None
+            except Exception as exc:  # job boundary
+                error = str(exc)
+            with self.state_lock:
+                self.delivery_job = {"state": "failed" if error else "complete", "targets": targets,
+                                     "finished_unix": int(time.time()), "results": results,
+                                     "error": error}
+
+        threading.Thread(target=work, daemon=True, name="integrations-send").start()
+        return snapshot
 
     # ------------------------------------------------- key exchange
 
@@ -1364,9 +2486,9 @@ class DesktopService:
         return str(path.resolve())
 
     def open_report(self) -> None:
-        output = self.automatic_report_dir()
-        if not (output / "qsearch-run.log").is_file():
-            raise RuntimeError("No automatic report has been written yet")
+        output = self.latest_report_dir()
+        if output is None:
+            raise RuntimeError("No report has been written yet")
         if platform.system() == "Windows":
             os.startfile(str(output))  # type: ignore[attr-defined]
         elif platform.system() == "Darwin":
@@ -1473,6 +2595,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 self._send_json(self.service.license_status())
             elif parsed.path == "/api/qsearch/overview":
                 self._send_json(self.service.qsearch_overview())
+            elif parsed.path == "/api/integrations":
+                self._send_json(self.service.integrations_state())
             else:
                 self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
         except Exception as exc:
@@ -1504,12 +2628,38 @@ class DesktopHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/qsearch/rescan":
                 self._send_json(self.service.start_discovery("manual"),
                                 HTTPStatus.ACCEPTED)
+            elif parsed.path == "/api/qsearch/keep-reports":
+                self._send_json(self.service.set_keep_reports(data.get("count")))
+            elif parsed.path == "/api/qsearch/skip-folders":
+                self._send_json({"skip_folders": self.service.set_skip_folder(
+                    str(data.get("action", "")), str(data.get("path", "")))})
             elif parsed.path == "/api/qsearch/folders":
                 self._send_json({"watch_folders": self.service.set_watch_folder(
                     str(data.get("action", "")), str(data.get("path", "")))})
+            elif parsed.path == "/api/qsearch/endpoints":
+                self._send_json(self.service.set_tls_endpoint(
+                    str(data.get("action", "")), str(data.get("endpoint", ""))))
+            elif parsed.path == "/api/qsearch/tls-check":
+                self._send_json(self.service.check_tls_now())
+            elif parsed.path == "/api/qsearch/stop":
+                self._send_json(self.service.stop_discovery())
             elif parsed.path == "/api/qsearch/schedule":
                 self._send_json(self.service.set_scan_schedule(
                     data.get("enabled"), data.get("every"), data.get("unit")))
+            elif parsed.path == "/api/integrations/save":
+                secret = data.get("secret")
+                self._send_json(self.service.save_integration(
+                    str(data.get("target", "")), data.get("settings", {}) or {},
+                    secret=str(secret) if isinstance(secret, str) else None,
+                    clear_secret=data.get("clear_secret") is True))
+            elif parsed.path == "/api/integrations/test":
+                self._send_json(self.service.test_integration(str(data.get("target", ""))))
+            elif parsed.path == "/api/integrations/send":
+                targets = data.get("targets", [])
+                if not isinstance(targets, list):
+                    raise ValueError("targets must be a list")
+                self._send_json(self.service.send_integrations([str(t) for t in targets]),
+                                HTTPStatus.ACCEPTED)
             elif parsed.path == "/api/qsearch/open-report":
                 self.service.open_report()
                 self._send_json({"opened": True})
@@ -1588,7 +2738,14 @@ def main() -> int:
                              "an application window")
     parser.add_argument("--port", type=int, default=0,
                         help="loopback port; 0 chooses an available port")
+    parser.add_argument("--scan-once", action="store_true",
+                        help="run one qSearch scan with the saved scope and "
+                             "deliveries, then exit (used by the scan schedule)")
+    parser.add_argument("--force", action="store_true",
+                        help="with --scan-once: scan even if a scan finished recently")
     args = parser.parse_args()
+    if args.scan_once:
+        return DesktopService("scheduled").scan_once(force=args.force)
 
     token = secrets.token_urlsafe(32)
     service = DesktopService(token)
@@ -1601,7 +2758,12 @@ def main() -> int:
     # stored key is re-checked in the background when a check is due. The
     # scheduler then keeps the scan schedule while this process runs.
     service.qsearch_overview()
+    # The in-app timer covers the schedule while the window is open; the
+    # background task (registered when the schedule is chosen) covers the
+    # time it is closed. Both take the same scan lock.
     service.start_scheduler()
+    threading.Thread(target=service.ensure_background_task, daemon=True,
+                     name="schedule-check").start()
     # The packaged agent starts with the application, not at the first
     # dashboard request. A discovery-only package has no agent to start.
     threading.Thread(target=service.start_agent_at_launch, daemon=True,

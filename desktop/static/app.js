@@ -292,7 +292,7 @@ function renderLicense(license) {
   setText("license-detail", [`Key ${license.key_hint}`, checked].filter(Boolean).join(" · "));
 }
 
-function renderFolders(folders) {
+function renderFolders(folders, skipped = []) {
   const list = byId("watch-folders");
   list.replaceChildren();
   const host = document.createElement("li");
@@ -308,17 +308,32 @@ function renderFolders(folders) {
     item.append(path, remove);
     list.append(item);
   });
+  skipped.forEach((folder) => {
+    const item = document.createElement("li");
+    item.className = "skipped";
+    const path = document.createElement("span"); path.className = "folder-path"; path.textContent = folder;
+    const end = document.createElement("span"); end.className = "endpoint-end";
+    const tag = document.createElement("span"); tag.className = "flow-state off"; tag.textContent = "Skipped";
+    const remove = document.createElement("button"); remove.className = "quiet-button inline"; remove.textContent = "Remove";
+    remove.addEventListener("click", () => changeFolder("remove", folder, "skip"));
+    end.append(tag, remove);
+    item.append(path, end);
+    list.append(item);
+  });
 }
 
 function renderDiscovery(discovery, result, available) {
   const running = discovery.state === "running";
   byId("scan-progress").classList.toggle("hidden", !running);
+  setText("scan-progress-label", discovery.trigger === "background" ? "A scheduled scan is running" : "qSearch is scanning");
+  byId("stop-scan").disabled = false;
   byId("rescan").disabled = running || !available;
   byId("open-report").disabled = !result;
   let status = "The first scan starts when the API key is active.";
   if (!available) status = "qSearch is not included in this build.";
-  else if (running) status = "Scanning now.";
+  else if (running) status = discovery.trigger === "background" ? "A scheduled scan is running in the background." : "Scanning now.";
   else if (discovery.state === "failed") status = `The last run failed: ${discovery.error}`;
+  else if (discovery.state === "stopped") status = "Scan stopped.";
   else if (result) status = `Last scan ${formatAge(result.generated_unix) || "just now"}.`;
   if ((discovery.skipped_folders || []).length) status += ` Not found: ${discovery.skipped_folders.join(", ")}.`;
   setText("discovery-status", status);
@@ -340,12 +355,35 @@ function renderSchedule(schedule) {
   }
   fields.forEach((field) => { field.disabled = !schedule.enabled; });
   byId("schedule-save").disabled = !schedule.enabled || !scheduleDirty;
-  let next = "Automatic scans are off. Use Scan now.";
+  let next = "Scan now only";
   if (schedule.enabled) {
     const due = schedule.next_due_unix * 1000;
-    next = !due ? "" : (due <= Date.now() ? "Next scan: now" : `Next scan: ${new Date(due).toLocaleString()}`);
+    next = !due ? "Soon" : (due <= Date.now() ? "Now" : formatWhen(schedule.next_due_unix));
   }
   setText("schedule-next", next);
+  // Background task (Windows Task Scheduler, systemd, launchd): scans while
+  // Veloce is closed.
+  const bg = schedule.background || {};
+  if (!schedule.enabled) setFlowState("schedule-background", "Off", "off");
+  else if (bg.registered) setFlowState("schedule-background", bg.mechanism || "Registered", "good");
+  else if (!bg.chosen) setFlowState("schedule-background", "Only while Veloce is open", "warn");
+  else setFlowState("schedule-background", "Not registered", "bad");
+  const last = schedule.last_completed_unix;
+  let lastText = last ? `${formatWhen(last)}${schedule.last_trigger && !schedule.last_outcome ? ` (${TRIGGER_TEXT[schedule.last_trigger] || schedule.last_trigger})` : ""}` : "Not yet";
+  if (schedule.last_outcome) lastText += ` · ${schedule.last_outcome} at ${formatWhen(schedule.last_attempt_unix)}`;
+  setText("schedule-last", lastText);
+  let note;
+  if (!schedule.enabled) note = "Automatic scans are off. Use Scan now, or switch on to scan in the background, also while Veloce is closed.";
+  else if (bg.registered) note = `${bg.mechanism || "The background task"} runs the scans, also while Veloce is closed (while you are signed in).`;
+  else if (!bg.chosen) note = "Save an interval to also scan while Veloce is closed.";
+  else note = bg.detail || "The background task is not registered; scans run while Veloce is open.";
+  note += " Each scan is a dated report folder.";
+  const keep = byId("keep-reports");
+  if (document.activeElement !== keep) keep.value = schedule.keep_reports || 10;
+  const mb = schedule.report_bytes ? schedule.report_bytes / 1048576 : 0;
+  setText("keep-size", mb ? `about ${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB each, ${Math.round(mb * (schedule.keep_reports || 10))} MB in all` : "");
+  if (schedule.last_error) note += ` Last error: ${schedule.last_error}`;
+  setText("schedule-note", note);
 }
 
 async function postSchedule(enabled, every, unit, message) {
@@ -377,10 +415,29 @@ async function saveSchedule() {
   await postSchedule(true, every, unit, `Scans run every ${every} ${every === 1 ? unit.slice(0, -1) : unit}.`);
 }
 
+async function saveKeepReports() {
+  const count = Number(byId("keep-reports").value);
+  if (!Number.isInteger(count) || count < 2 || count > 500) { showToast("Keep between 2 and 500 reports."); return; }
+  try {
+    renderSchedule(await api("/api/qsearch/keep-reports", {method: "POST", body: JSON.stringify({count})}));
+    showToast(`The latest ${count} reports are kept.`, "success");
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function renderHints(result) {
+  const box = byId("report-hints");
+  const hints = (result && result.hints) || [];
+  box.replaceChildren(...hints.map((text) => { const p = document.createElement("p"); p.textContent = text; return p; }));
+  box.classList.toggle("hidden", !hints.length);
+}
+
 function renderReport(result) {
+  renderHints(result);
   byId("scan-results").classList.toggle("hidden", !result);
-  if (!result || result.generated_unix === lastReportStamp) return;
-  lastReportStamp = result.generated_unix;
+  if (!result || `${result.generated_unix}|${result.output}` === lastReportStamp) return;
+  lastReportStamp = `${result.generated_unix}|${result.output}`;
   const evaluation = result.evaluation || {};
   const counts = evaluation.counts || {};
   const priorities = evaluation.priorities || {};
@@ -418,7 +475,9 @@ function renderReport(result) {
   blind.replaceChildren();
   blindSpots.forEach((item) => blind.append(noteItem(item.asset, item.limitation)));
 
-  setText("findings-note", result.findings_truncated ? `First ${result.findings.length} of ${result.counts.total}` : String(result.counts.total));
+  let excluded = result.excluded_report_findings ? ` · ${result.excluded_report_findings} in old reports or skipped folders not counted` : "";
+  if (result.mentions) excluded += ` · ${result.mentions} only mentioned in comments or docs, not counted`;
+  setText("findings-note", (result.findings_truncated ? `First ${result.findings_shown || result.findings.length} of ${result.counts.total}` : String(result.counts.total)) + excluded);
   const body = byId("findings-body");
   body.replaceChildren();
   result.findings.forEach((finding) => {
@@ -438,11 +497,14 @@ async function refreshOverview() {
     const overview = await api("/api/qsearch/overview");
     renderLicense(overview.license);
     if (overview.license.qsearch_enabled) {
-      renderFolders(overview.watch_folders || []);
+      renderFolders(overview.watch_folders || [], overview.skip_folders || []);
       renderSchedule(overview.schedule);
+      renderEndpoints(overview.tls);
       renderDiscovery(overview.discovery, overview.result, overview.qsearch_available);
       renderReport(overview.result);
-      if (overview.discovery.state === "running") delay = 1500;
+      renderChanges(overview.result && overview.result.changes, overview.result);
+      const sending = renderIntegrations(overview.integrations);
+      if (overview.discovery.state === "running" || sending) delay = 1500;
     } else {
       lastReportStamp = null;
     }
@@ -492,24 +554,98 @@ async function rescan() {
   await refreshOverview();
 }
 
-async function changeFolder(action, path) {
+async function changeFolder(action, path, list = "scan") {
   try {
-    await api("/api/qsearch/folders", {method: "POST", body: JSON.stringify({action, path})});
+    await api(list === "skip" ? "/api/qsearch/skip-folders" : "/api/qsearch/folders",
+              {method: "POST", body: JSON.stringify({action, path})});
   } catch (error) {
     showToast(error.message);
   }
   await refreshOverview();
 }
 
-async function chooseFolder() {
-  byId("choose-folder").disabled = true;
+function renderEndpoints(tls) {
+  const list = byId("tls-endpoints");
+  list.replaceChildren();
+  const endpoints = (tls && tls.endpoints) || [];
+  byId("tls-check").disabled = endpoints.length === 0;
+  if (!endpoints.length) {
+    const empty = document.createElement("li");
+    empty.className = "empty";
+    empty.textContent = "No endpoints yet. Add a host name, for example your company website.";
+    list.append(empty);
+  }
+  endpoints.forEach((e) => {
+    const item = document.createElement("li");
+    const name = document.createElement("span"); name.className = "endpoint-name"; name.textContent = e.endpoint;
+    const detail = document.createElement("span"); detail.className = "endpoint-detail";
+    const state = document.createElement("span"); state.className = "flow-state";
+    if (!e.checked_unix) {
+      state.classList.add("off"); state.textContent = "Not checked yet";
+    } else if (!e.ok) {
+      state.classList.add("warn"); state.textContent = "Not reachable"; detail.textContent = e.error || "";
+    } else if (e.post_quantum) {
+      state.classList.add("good"); state.textContent = "Post-quantum ready";
+      detail.textContent = [e.tls_version, e.group, e.certificate_key && `certificate ${e.certificate_key}`].filter(Boolean).join(" · ");
+    } else {
+      state.classList.add("bad"); state.textContent = "Quantum-vulnerable";
+      detail.textContent = [e.tls_version, e.group || "classical key exchange", e.certificate_key && `certificate ${e.certificate_key}`].filter(Boolean).join(" · ");
+    }
+    const end = document.createElement("span"); end.className = "endpoint-end";
+    const remove = document.createElement("button"); remove.className = "quiet-button inline"; remove.textContent = "Remove";
+    remove.addEventListener("click", () => changeEndpoint("remove", e.endpoint));
+    end.append(state, remove);
+    item.append(name, detail, end);
+    list.append(item);
+  });
+  byId("tls-checked").textContent = tls && tls.checked_unix ? `Last checked ${new Date(tls.checked_unix * 1000).toLocaleString()}` : "";
+}
+
+async function changeEndpoint(action, endpoint) {
   try {
-    const result = await api("/api/qsearch/select-directory", {method: "POST", body: "{}"});
-    if (result.path) await changeFolder("add", result.path);
+    const tls = await api("/api/qsearch/endpoints", {method: "POST", body: JSON.stringify({action, endpoint})});
+    renderEndpoints(tls);
+    return true;
+  } catch (error) {
+    showToast(error.message);
+    return false;
+  }
+}
+
+async function addEndpoint(event) {
+  event.preventDefault();
+  const input = byId("tls-endpoint");
+  if (!input.value.trim()) return;
+  if (await changeEndpoint("add", input.value)) {
+    input.value = "";
+    await checkEndpoints();
+  }
+}
+
+async function checkEndpoints() {
+  const button = byId("tls-check");
+  button.disabled = true;
+  button.textContent = "Checking…";
+  try {
+    renderEndpoints(await api("/api/qsearch/tls-check", {method: "POST", body: "{}"}));
   } catch (error) {
     showToast(error.message);
   } finally {
-    byId("choose-folder").disabled = false;
+    button.textContent = "Check now";
+    button.disabled = false;
+  }
+}
+
+async function chooseFolder(list = "scan") {
+  const button = byId(list === "skip" ? "skip-folder" : "choose-folder");
+  button.disabled = true;
+  try {
+    const result = await api("/api/qsearch/select-directory", {method: "POST", body: "{}"});
+    if (result.path) await changeFolder("add", result.path, list);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -663,7 +799,12 @@ byId("activate-key").addEventListener("click", activateKey);
 byId("api-key").addEventListener("keydown", (event) => { if (event.key === "Enter") activateKey(); });
 byId("check-key").addEventListener("click", () => licenseAction("/api/license/check"));
 byId("remove-key").addEventListener("click", () => licenseAction("/api/license/remove", "API key removed. qSearch is locked."));
-byId("choose-folder").addEventListener("click", chooseFolder);
+byId("choose-folder").addEventListener("click", () => chooseFolder("scan"));
+byId("skip-folder").addEventListener("click", () => chooseFolder("skip"));
+byId("keep-save").addEventListener("click", saveKeepReports);
+byId("keep-reports").addEventListener("keydown", (event) => { if (event.key === "Enter") saveKeepReports(); });
+byId("tls-add").addEventListener("submit", addEndpoint);
+byId("tls-check").addEventListener("click", checkEndpoints);
 byId("rescan").addEventListener("click", rescan);
 byId("schedule-enabled").addEventListener("change", toggleSchedule);
 byId("schedule-save").addEventListener("click", saveSchedule);
@@ -691,6 +832,259 @@ byId("open-report").addEventListener("click", async () => {
 byId("quit-button").addEventListener("click", async () => {
   try { await api("/api/shutdown", {method: "POST", body: "{}"}); }
   finally { document.body.textContent = "Veloce Desktop has stopped. You may close this tab."; }
+});
+
+// ------------------------------------------------ scan schedule (Phase 1)
+const TRIGGER_TEXT = {first: "first scan", scheduled: "background task", schedule: "schedule", launch: "at start", manual: "Scan now", activation: "key activation", folders: "scope change"};
+
+function formatWhen(unixSeconds) {
+  if (!unixSeconds) return "";
+  return new Date(unixSeconds * 1000).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"});
+}
+
+// ------------------------------------------------------- what changed
+function sparkline(svg, points) {
+  svg.replaceChildren();
+  const values = points.map((p) => p.readiness_percent).filter((v) => typeof v === "number");
+  if (values.length < 2) return;
+  const min = Math.min(...values), max = Math.max(...values);
+  const span = Math.max(1, max - min);
+  const step = 160 / (values.length - 1);
+  const coords = values.map((v, i) => `${(i * step).toFixed(1)},${(36 - ((v - min) / span) * 32).toFixed(1)}`);
+  const ns = "http://www.w3.org/2000/svg";
+  const line = document.createElementNS(ns, "polyline");
+  line.setAttribute("points", coords.join(" "));
+  line.setAttribute("class", "spark-line");
+  const dot = document.createElementNS(ns, "circle");
+  const [x, y] = coords[coords.length - 1].split(",");
+  dot.setAttribute("cx", x); dot.setAttribute("cy", y); dot.setAttribute("r", "3");
+  dot.setAttribute("class", "spark-dot");
+  svg.append(line, dot);
+}
+
+function signed(value, suffix = "") {
+  const n = Number(value || 0);
+  return `${n > 0 ? "+" : ""}${n}${suffix}`;
+}
+
+function renderChanges(changes, result) {
+  const panel = byId("changes-panel");
+  panel.classList.toggle("hidden", !changes);
+  if (!changes) return;
+  byId("changes-baseline").classList.toggle("hidden", !changes.baseline);
+  byId("changes-body").classList.toggle("hidden", changes.baseline);
+  setText("changes-note", changes.baseline ? "Baseline" : `vs ${formatWhen(changes.previous_generated_unix)}`);
+  if (changes.baseline) return;
+  setText("changes-new", signed(changes.new_findings));
+  setText("changes-resolved", String(changes.resolved_findings || 0));
+  setText("changes-readiness", signed(changes.readiness_delta, " pts"));
+  setValueState("changes-readiness", changes.readiness_delta > 0 ? "good" : (changes.readiness_delta < 0 ? "bad" : ""));
+  sparkline(byId("changes-trend"), changes.trend || []);
+
+  const classes = {};
+  ((result && result.assets) || []).forEach((a) => { classes[a.name] = a.classification; });
+  const chips = byId("changes-algorithms");
+  chips.replaceChildren();
+  (changes.new_algorithms || []).forEach((name) => {
+    const chip = document.createElement("span");
+    chip.className = `classification ${classificationClass(classes[name])}`;
+    chip.textContent = `New: ${name}`;
+    chips.append(chip);
+  });
+  (changes.removed_algorithms || []).forEach((name) => {
+    const chip = document.createElement("span");
+    chip.className = "classification context removed";
+    chip.textContent = `Gone: ${name}`;
+    chips.append(chip);
+  });
+  if (!chips.children.length) {
+    const none = document.createElement("span");
+    none.className = "field-note";
+    none.textContent = "No algorithm appeared or disappeared.";
+    chips.append(none);
+  }
+  const list = byId("changes-list");
+  list.replaceChildren();
+  (changes.new || []).slice(0, 12).forEach((item) => {
+    const row = document.createElement("li");
+    const priority = document.createElement("span");
+    const known = ["P1", "P2", "P3"].includes(item.priority);
+    priority.className = `priority ${known ? item.priority.toLowerCase() : "none"}`;
+    priority.textContent = known ? item.priority : "—";
+    const name = document.createElement("strong"); name.textContent = item.algorithm;
+    const where = document.createElement("span"); where.className = "change-where";
+    where.textContent = item.line ? `${item.location}:${item.line}` : item.location;
+    row.append(priority, name, where);
+    list.append(row);
+  });
+}
+
+// ------------------------------------------------------------ migrate
+const DEST_LABELS = {splunk: "Splunk", sentinel: "Microsoft Sentinel", sonarqube: "SonarQube", cbom: "CBOM file", r2: "Cloudflare R2"};
+let integrationsLoaded = false;
+let deliveryWasRunning = false;
+
+function destCard(target) { return document.querySelector(`.dest-card[data-target="${target}"]`); }
+
+function fillDestCard(card, info) {
+  const values = info.settings || {};
+  card.querySelectorAll("[data-key]").forEach((input) => {
+    const key = input.dataset.key;
+    if (!(key in values)) return;
+    if (input.type === "checkbox") input.checked = Boolean(values[key]);
+    else input.value = values[key] ?? "";
+  });
+  const secret = card.querySelector("[data-secret]");
+  if (secret) {
+    secret.value = "";
+    secret.placeholder = info.has_secret ? "Stored securely on this computer (type to replace)" : secret.dataset.placeholder || secret.placeholder;
+  }
+  card.dataset.dirty = "";
+}
+
+function renderDestState(card, info) {
+  const last = info.last;
+  let label = "Not set up", state = "off";
+  if (info.configured) { label = "Ready"; state = "good"; }
+  if (last && last.ok === false) { label = "Last send failed"; state = "bad"; }
+  else if (last && last.ok) { label = `Sent ${formatAge(last.at_unix) || "just now"}`; state = "good"; }
+  setFlowStateEl(card.querySelector(".dest-state"), label, state);
+  const lastLine = card.querySelector(".dest-last");
+  lastLine.textContent = last ? `${last.ok ? "Last send" : "Last attempt"} ${formatWhen(last.at_unix)}: ${last.detail}` : "";
+  lastLine.classList.toggle("value-bad", Boolean(last && last.ok === false));
+  card.classList.toggle("ready", Boolean(info.configured));
+}
+
+function setFlowStateEl(element, label, state) {
+  element.textContent = label;
+  element.classList.remove("good", "warn", "bad", "off");
+  if (state) element.classList.add(state);
+}
+
+function renderIntegrations(integrations) {
+  if (!integrations) return;
+  Object.entries(integrations.targets || {}).forEach(([target, info]) => {
+    const card = destCard(target);
+    if (!card) return;
+    if (!integrationsLoaded || !card.dataset.dirty) fillDestCard(card, info);
+    renderDestState(card, info);
+  });
+  integrationsLoaded = true;
+  const job = integrations.job || {};
+  const running = job.state === "running";
+  byId("migrate-send").disabled = running || !document.querySelector(".dest-select:checked");
+  byId("migrate-send").textContent = running ? "Sending…" : "Send to selected";
+  if (running) {
+    setText("migrate-status", `Sending to ${(job.targets || []).map((t) => DEST_LABELS[t]).join(", ")}…`);
+  } else if (deliveryWasRunning && job.state) {
+    const failed = (job.results || []).filter((r) => !r.ok);
+    if (job.error) showToast(job.error);
+    else if (failed.length) showToast(`${failed.map((r) => DEST_LABELS[r.target]).join(", ")}: ${failed[0].detail}`);
+    else showToast(`Sent to ${(job.results || []).map((r) => DEST_LABELS[r.target]).join(", ")}.`, "success");
+    setText("migrate-status", "Choose one or more destinations, then send.");
+  }
+  deliveryWasRunning = running;
+  return running;
+}
+
+function collectDest(card) {
+  const settings = {};
+  card.querySelectorAll("[data-key]").forEach((input) => {
+    settings[input.dataset.key] = input.type === "checkbox" ? input.checked : input.value.trim();
+  });
+  const secretInput = card.querySelector("[data-secret]");
+  const secret = secretInput && secretInput.value.trim() ? secretInput.value.trim() : undefined;
+  return {target: card.dataset.target, settings, secret};
+}
+
+async function saveDest(card, quiet = false) {
+  const payload = collectDest(card);
+  const state = await api("/api/integrations/save", {method: "POST", body: JSON.stringify(payload)});
+  card.dataset.dirty = "";
+  renderIntegrations(state);
+  fillDestCard(card, state.targets[card.dataset.target]);
+  if (!quiet) showToast(`${DEST_LABELS[card.dataset.target]} settings saved.`, "success");
+}
+
+async function testDest(card) {
+  const button = card.querySelector(".dest-test");
+  button.disabled = true; button.textContent = "Testing…";
+  try {
+    if (card.dataset.dirty) await saveDest(card, true);
+    const result = await api("/api/integrations/test", {method: "POST", body: JSON.stringify({target: card.dataset.target})});
+    showToast(`${DEST_LABELS[card.dataset.target]}: ${result.detail}`, result.ok ? "success" : "error");
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false; button.textContent = "Test";
+  }
+}
+
+async function sendSelected() {
+  const cards = [...document.querySelectorAll(".dest-card")].filter((c) => c.querySelector(".dest-select").checked);
+  if (!cards.length) { showToast("Choose at least one destination."); return; }
+  byId("migrate-send").disabled = true;
+  try {
+    for (const card of cards) if (card.dataset.dirty) await saveDest(card, true);
+    await api("/api/integrations/send", {method: "POST", body: JSON.stringify({targets: cards.map((c) => c.dataset.target)})});
+    deliveryWasRunning = true;
+  } catch (error) {
+    showToast(error.message);
+  }
+  await refreshOverview();
+}
+
+async function browseDest(card, key) {
+  try {
+    const result = await api("/api/qsearch/select-directory", {method: "POST", body: "{}"});
+    if (result.path) {
+      card.querySelector(`[data-key="${key}"]`).value = result.path;
+      card.dataset.dirty = "1";
+    }
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function toggleMigrate() {
+  const body = byId("migrate-body");
+  const open = body.classList.toggle("hidden") === false;
+  byId("migrate-toggle").setAttribute("aria-expanded", String(open));
+  byId("migrate-toggle").textContent = open ? "Close" : "Migrate";
+  if (open) body.scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+
+document.querySelectorAll(".dest-card").forEach((card) => {
+  const secret = card.querySelector("[data-secret]");
+  if (secret) secret.dataset.placeholder = secret.placeholder;
+  card.querySelectorAll("input, select").forEach((input) => {
+    if (input.classList.contains("dest-select")) {
+      input.addEventListener("change", () => { byId("migrate-send").disabled = !document.querySelector(".dest-select:checked"); });
+      return;
+    }
+    input.addEventListener("input", () => { card.dataset.dirty = "1"; });
+    input.addEventListener("change", () => { card.dataset.dirty = "1"; });
+  });
+  card.querySelector(".dest-save").addEventListener("click", async () => {
+    try { await saveDest(card); } catch (error) { showToast(error.message); }
+  });
+  card.querySelector(".dest-test").addEventListener("click", () => testDest(card));
+  card.querySelectorAll(".dest-browse").forEach((button) => button.addEventListener("click", (event) => {
+    event.preventDefault();
+    browseDest(card, button.dataset.browse);
+  }));
+});
+byId("migrate-toggle").addEventListener("click", toggleMigrate);
+byId("migrate-send").addEventListener("click", sendSelected);
+byId("stop-scan").addEventListener("click", async () => {
+  byId("stop-scan").disabled = true;
+  try {
+    const result = await api("/api/qsearch/stop", {method: "POST", body: "{}"});
+    showToast(result.stopped ? "Scan stopped." : "No scan was running.", "info");
+  } catch (error) {
+    showToast(error.message);
+  }
+  await refreshOverview();
 });
 
 initialize();

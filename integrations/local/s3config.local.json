@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "veloce",
+      "credentials": [
+        {
+          "accessKey": "veloce-local",
+          "secretKey": "veloce-local-secret"
+        }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

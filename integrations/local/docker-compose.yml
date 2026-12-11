@@ -1,0 +1,55 @@
+# Local test targets for qSearch Migrate: Splunk Enterprise (with HEC) and
+# SonarQube Community Build. Copy .env.example to .env and fill it in first.
+#
+#   docker compose up -d
+#   Splunk web   http://localhost:8000   (admin / SPLUNK_PASSWORD)
+#   Splunk HEC   https://localhost:8088  (self-signed certificate)
+#   SonarQube    http://localhost:9000   (admin / admin, change on first login)
+#
+# Starting the Splunk container accepts the Splunk General Terms and the
+# Splunk Enterprise license on your behalf; .env makes you set that
+# explicitly. The trial license is for evaluation only.
+
+services:
+  splunk:
+    image: splunk/splunk:latest
+    platform: linux/amd64
+    container_name: veloce-splunk
+    environment:
+      SPLUNK_START_ARGS: ${SPLUNK_START_ARGS:?Read the Splunk license, then set SPLUNK_START_ARGS=--accept-license in .env}
+      SPLUNK_GENERAL_TERMS: ${SPLUNK_GENERAL_TERMS:?Read the Splunk General Terms, then set SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com in .env}
+      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:?set SPLUNK_PASSWORD in .env (8+ characters)}
+      SPLUNK_HEC_TOKEN: ${VELOCE_SPLUNK_HEC_TOKEN:?set VELOCE_SPLUNK_HEC_TOKEN in .env (any UUID)}
+    ports:
+      - "8000:8000"
+      - "8088:8088"
+    volumes:
+      - splunk-etc:/opt/splunk/etc
+      - splunk-var:/opt/splunk/var
+    healthcheck:
+      test: ["CMD-SHELL", "curl -ksf https://localhost:8088/services/collector/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 120s
+
+  sonarqube:
+    image: sonarqube:community
+    container_name: veloce-sonarqube
+    environment:
+      # Local test only: skips the Elasticsearch kernel checks (vm.max_map_count)
+      # that Docker Desktop on Windows usually fails.
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+    ports:
+      - "9000:9000"
+    volumes:
+      - sonar-data:/opt/sonarqube/data
+      - sonar-extensions:/opt/sonarqube/extensions
+      - sonar-logs:/opt/sonarqube/logs
+
+volumes:
+  splunk-etc:
+  splunk-var:
+  sonar-data:
+  sonar-extensions:
+  sonar-logs:

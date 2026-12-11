@@ -164,6 +164,9 @@ def test_desktop_packager_uses_icon_and_renders_license_rtf(tmp_path):
                                     "windows", "x86_64")
     icon = args[args.index("--icon") + 1]
     assert icon.endswith("veloce.ico")
+    # The qSearch schedule / Migrate package is found next to the script.
+    assert args[args.index("--paths") + 1] == str(ROOT / "desktop")
+    assert args[args.index("--collect-submodules") + 1] == "veloce_connect"
     assert builder.rtf_escape("a{b}\\c\n") == "a\\{b\\}\\\\c\\par\n"
     assert builder.rtf_escape("\u00e9") == "\\u233?"
     target = tmp_path / "license.rtf"

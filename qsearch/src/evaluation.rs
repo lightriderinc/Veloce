@@ -32,6 +32,7 @@ pub struct Evaluation {
     pub quantum_vulnerable: usize,
     pub pqc_ready: usize,
     pub context: usize,
+    pub mentions: usize, // names only in comments or documentation (part of context)
     pub high_risk: usize,
     pub p1: usize,
     pub p2: usize,
@@ -84,6 +85,15 @@ pub fn target(f: &Finding) -> &'static str {
         return "AES-256-GCM";
     }
     if a.contains("md5") {
+        return "SHA-384";
+    }
+    // Other legacy ciphers and hashes, also as OS-registered names
+    // ("Windows CNG algorithm: DESX", "kernel algorithm: des3_ede", "md4").
+    let name = a.rsplit(": ").next().unwrap_or(&a);
+    if ["des", "desx", "rc2", "arc4"].contains(&name) || name.starts_with("des3") || name.starts_with("des-") {
+        return "AES-256-GCM";
+    }
+    if name == "md2" || name.starts_with("md4") {
         return "SHA-384";
     }
     if s.contains("key material") {
@@ -152,6 +162,7 @@ pub fn evaluate(findings: &[Finding]) -> Evaluation {
         quantum_vulnerable: 0,
         pqc_ready: 0,
         context: 0,
+        mentions: 0,
         high_risk: 0,
         p1: 0,
         p2: 0,
@@ -176,6 +187,12 @@ pub fn evaluate(findings: &[Finding]) -> Evaluation {
         }
         if is_blind_spot(f) {
             eval.blind_spots.push((f.asset.clone(), f.algorithm.clone()));
+            continue;
+        }
+        // A name only mentioned in a comment or documentation is counted
+        // (as context) but is not a cryptographic asset.
+        if f.provenance.starts_with("mentioned") {
+            eval.mentions += 1;
             continue;
         }
         let asset = by_name.entry(f.algorithm.as_str()).or_insert_with(|| Asset {
@@ -278,6 +295,7 @@ pub fn write(out: &Path, eval: &Evaluation, scope: &str, mode: &str, version: &s
             "quantum_vulnerable" => J::Num(eval.quantum_vulnerable as f64),
             "pqc_ready" => J::Num(eval.pqc_ready as f64),
             "context" => J::Num(eval.context as f64),
+            "mentions" => J::Num(eval.mentions as f64),
             "high_risk" => J::Num(eval.high_risk as f64),
             "blind_spots" => J::Num(eval.blind_spots.len() as f64),
             "assets" => J::Num(eval.assets.len() as f64),
@@ -295,4 +313,32 @@ pub fn write(out: &Path, eval: &Evaluation, scope: &str, mode: &str, version: &s
         "blind_spots" => J::Arr(blind),
     };
     fs::write(out.join("evaluation.json"), doc.pretty()).expect("write evaluation.json");
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    fn vulnerable(algorithm: &str, service: &str) -> Finding {
+        Finding {
+            algorithm: algorithm.to_string(),
+            service: service.to_string(),
+            classification: "quantum-vulnerable".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn legacy_ciphers_and_hashes_get_symmetric_targets() {
+        let os = "OS crypto API (Windows CNG)";
+        for name in ["Windows CNG algorithm: DES", "Windows CNG algorithm: DESX", "Windows CNG algorithm: RC2",
+                     "kernel algorithm: des3_ede", "Windows CNG algorithm: 3DES_112"] {
+            assert_eq!(target(&vulnerable(name, os)), "AES-256-GCM", "{}", name);
+        }
+        for name in ["Windows CNG algorithm: MD2", "Windows CNG algorithm: MD4", "kernel algorithm: md4"] {
+            assert_eq!(target(&vulnerable(name, os)), "SHA-384", "{}", name);
+        }
+        assert_eq!(target(&vulnerable("Windows CNG algorithm: DSA", os)), TARGET_SIG);
+        assert_eq!(target(&vulnerable("RSA", "key establishment")), TARGET_KEM);
+    }
 }

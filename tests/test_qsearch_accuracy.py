@@ -1,0 +1,130 @@
+"""Phase 2, scanner accuracy: whole names (the longer name wins), names in
+comments and documentation reported as mentions, and old reports and
+Veloce's own exports skipped by the scanner itself."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import QSEARCH_BIN
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+from desktop.veloce_connect.cbom import build_cbom, validate  # noqa: E402
+from desktop.veloce_connect.model import load_run  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not os.path.exists(QSEARCH_BIN), reason="qsearch not built (cargo build --release)")
+
+
+def _scan(root, out):
+    r = subprocess.run([QSEARCH_BIN, "scan", str(root), "--out", str(out), "--quiet"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads((out / "findings.json").read_text())["findings"]
+
+
+@pytest.fixture()
+def project(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "tls.conf").write_text(
+        "# Post-quantum first; X25519 stays as the fallback\n"
+        "Groups = X25519MLKEM768:X25519\n")
+    (root / "server.go").write_text(
+        "package main\n"
+        "// TODO: drop RSA_generate_key once ML-KEM is everywhere\n"
+        "var groups = []tls.CurveID{tls.X25519MLKEM768}\n"
+        "/* old code:\n"
+        "   ECDSA_sign(...)\n"
+        "*/\n"
+        "url := \"https://example.com/DH_generate_key\"\n")
+    (root / "legacy.py").write_text(
+        '"""Signs with ECDSA_sign. Uses MD5 for checksums."""\n'
+        "import hashlib\n"
+        "h = hashlib.new('MD5')  # MD5 is weak\n")
+    (root / "README.md").write_text("We replaced RSA-2048 and DiffieHellman with ML-KEM.\n")
+    (root / "SRC4.c").write_text("int SRC4 = 4; /* not RC4 */\n")
+    return root
+
+
+def test_whole_names_mentions_and_longest_match(project, tmp_path):
+    found = _scan(project, tmp_path / "out")
+    used = {(Path(f["asset"]).name, f["algorithm"]) for f in found if f["provenance"] == "statically detected"}
+    mentioned = {(Path(f["asset"]).name, f["algorithm"]) for f in found if f["provenance"].startswith("mentioned")}
+    # tls.conf: the hybrid and the classical fallback are both really configured.
+    assert ("tls.conf", "X25519MLKEM768 hybrid") in used and ("tls.conf", "X25519") in used
+    # server.go: Go's tls.X25519MLKEM768 is the hybrid only, not also X25519.
+    assert ("server.go", "X25519MLKEM768 hybrid") in used and ("server.go", "X25519") not in used
+    # Comments are mentions; a name inside a string is code, "https://" does not start a comment.
+    assert {("server.go", "RSA"), ("server.go", "ML-KEM"), ("server.go", "ECDSA")} <= mentioned
+    assert ("server.go", "DH") in used
+    # Python: docstring and # comment are mentions; the string argument is use.
+    assert ("legacy.py", "ECDSA") in mentioned and ("legacy.py", "MD5") in used
+    # Documentation is all mention.
+    assert {("README.md", "RSA-2048"), ("README.md", "DH"), ("README.md", "ML-KEM")} <= mentioned
+    assert not any(n == "README.md" for n, _ in used)
+    # SRC4 is not RC4, and the comment "not RC4" is only a mention.
+    assert ("SRC4.c", "RC4") in mentioned and ("SRC4.c", "RC4") not in used
+    for f in found:
+        if f["provenance"].startswith("mentioned"):
+            assert f["classification"] == "context" and f["priority"] == "none" and f["confidence"] == "low"
+    evaluation = json.loads((tmp_path / "out" / "evaluation.json").read_text())
+    assert evaluation["counts"]["mentions"] == sum(1 for f in found if f["provenance"].startswith("mentioned"))
+    assert "RSA-2048" not in {a["name"] for a in evaluation["assets"]}     # only ever mentioned
+
+
+def test_old_reports_and_own_exports_are_skipped(project, tmp_path):
+    first = tmp_path / "first"
+    _scan(project, first)
+    shutil.copytree(first, project / "copy-of-old-report")
+    (project / "veloce-sonar-issues.json").write_text('{"rules": [{"name": "RSA_generate_key ML-KEM"}]}')
+    (project / "veloce-cbom-laptop-20261207T000000Z.cdx.json").write_text('{"name": "X25519MLKEM768"}')
+    found = _scan(project, tmp_path / "second")
+    assert not any("copy-of-old-report" in f["asset"] or "veloce-" in Path(f["asset"]).name for f in found)
+    log = (tmp_path / "second" / "qsearch-run.log").read_text()
+    assert "skipped_report_folders: 1" in log and "skipped_veloce_outputs: 2" in log
+
+
+def test_mentions_stay_out_of_counts_and_the_cbom(project, tmp_path):
+    out = tmp_path / "out"
+    found = _scan(project, out)
+    run = load_run(out, host="h")
+    assert len(run.mentions) == sum(1 for f in found if f["provenance"].startswith("mentioned")) > 0
+    assert all(not f.provenance.startswith("mentioned") for f in run.findings)
+    assert run.summary()["mentions"] == len(run.mentions)
+    cbom = build_cbom(run)
+    assert validate(cbom)[0] in ("valid", "skipped")
+    names = {c["name"] for c in cbom["components"]}
+    assert "RSA-2048" not in names and "ECDSA" not in names        # only mentioned
+    assert "X25519MLKEM768" in names
+    evidence = json.dumps(cbom)
+    assert "README.md" not in evidence
+
+
+def test_skip_folders_and_private_keys(tmp_path):
+    root = tmp_path / "root"
+    (root / "app").mkdir(parents=True)
+    (root / "copy-of-veloce" / "src").mkdir(parents=True)
+    (root / "app" / "server.key").write_text("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\n")
+    (root / "app" / "ec.pem").write_text("-----BEGIN EC PRIVATE KEY-----\nMHcC\n-----END EC PRIVATE KEY-----\n")
+    (root / "app" / "NOTES.md").write_text("Never commit -----BEGIN RSA PRIVATE KEY----- files\n")
+    (root / "copy-of-veloce" / "src" / "patterns.rs").write_text('needle: "DiffieHellman"\n')
+    (root / "app" / "scanner.rs").write_text('Pattern { needle: "BEGIN RSA PRIVATE KEY", algorithm: "RSA" }\n')
+    out = tmp_path / "out"
+    r = subprocess.run([QSEARCH_BIN, "scan", str(root), "--out", str(out), "--quiet",
+                        "--skip", str(root / "copy-of-veloce")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    found = json.loads((out / "findings.json").read_text())["findings"]
+    assert not any("copy-of-veloce" in f["asset"] for f in found)
+    assert "skipped_chosen_folders: 1" in (out / "qsearch-run.log").read_text()
+    cbom = json.loads((out / "cbom.cdx.json").read_text())
+    assert validate(cbom)[0] in ("valid", "skipped")
+    by_ref = {c["bom-ref"]: c for c in cbom["components"]}
+    keys = {c["name"]: by_ref[c["cryptoProperties"]["relatedCryptoMaterialProperties"]["algorithmRef"]]["name"]
+            for c in cbom["components"]
+            if (c.get("cryptoProperties") or {}).get("relatedCryptoMaterialProperties", {}).get("type") == "private-key"}
+    assert keys == {"RSA private key (server.key)": "RSA", "EC private key (ec.pem)": "EC"}   # not scanner.rs
+    assert not any(f["asset"].endswith("scanner.rs") and f["cryptographic_service"] == "key material at rest" for f in found)

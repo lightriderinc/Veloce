@@ -1,0 +1,27 @@
+# Free local stand-in for Cloudflare R2 (S3-compatible): SeaweedFS.
+# (MinIO no longer publishes free Docker images.)
+#
+#   docker compose -f docker-compose.r2-local.yml up -d
+#
+# Then in Veloce Desktop: qSearch > Migrate > Cloudflare R2
+#   Account ID          leave empty
+#   S3 endpoint         http://localhost:8333
+#   Bucket              veloce-cboms
+#   Access key ID       veloce-local
+#   Secret access key   veloce-local-secret
+#
+# Local test only: the keys below are in this file on purpose.
+
+services:
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    container_name: veloce-r2-local
+    command: mini -dir=/data -s3.config=/etc/seaweedfs/s3config.json -bucket=veloce-cboms
+    ports:
+      - "8333:8333"
+    volumes:
+      - ./s3config.local.json:/etc/seaweedfs/s3config.json:ro
+      - r2-local-data:/data
+
+volumes:
+  r2-local-data:

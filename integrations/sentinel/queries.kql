@@ -1,0 +1,38 @@
+// Veloce qSearch in Microsoft Sentinel: table VeloceQSearch_CL
+// RecordType: scan | asset | finding | change
+
+// PQC readiness over time, per host (workbook line chart)
+VeloceQSearch_CL
+| where RecordType == "scan"
+| project TimeGenerated, Host, ReadinessPercent, QuantumVulnerable, PqcReady
+| render timechart
+
+// Current CBOM: algorithms on each host from its latest scan
+let latest = VeloceQSearch_CL
+    | where RecordType == "scan"
+    | summarize arg_max(TimeGenerated, ScanId) by Host;
+VeloceQSearch_CL
+| where RecordType == "asset"
+| join kind=inner (latest) on Host, ScanId
+| project Host, Algorithm, Classification, Priority, Occurrences, Target
+| order by Host asc, Priority asc, Occurrences desc
+
+// Analytics rule: new quantum-vulnerable crypto appeared (run every 1h, look back 1h)
+VeloceQSearch_CL
+| where TimeGenerated > ago(1h)
+| where RecordType == "change" and Change == "new" and Classification == "quantum-vulnerable"
+| summarize Findings = count(), Algorithms = make_set(Algorithm), Locations = make_set(Location, 20)
+    by Host, ScanId, Priority
+
+// Analytics rule: an algorithm never seen before on a host
+VeloceQSearch_CL
+| where TimeGenerated > ago(1h) and RecordType == "scan"
+| extend NewAlgorithms = todynamic(Details.new_algorithms), Baseline = tobool(Details.baseline)
+| where Baseline == false and array_length(NewAlgorithms) > 0
+| project TimeGenerated, Host, ScanId, NewAlgorithms
+
+// P1 findings to migrate first
+VeloceQSearch_CL
+| where RecordType == "finding" and Priority == "P1"
+| summarize arg_max(TimeGenerated, *) by FindingId
+| project Host, Algorithm, Location, Line, Target

@@ -1,0 +1,22 @@
+## Veloce qSearch in Splunk. Sourcetypes: veloce:qsearch:scan | :asset | :finding | :change
+## Add index=<your index> in front of each search if the HEC token does not write to main.
+
+## PQC readiness over time, per host
+sourcetype="veloce:qsearch:scan" | timechart span=1h latest(readiness_percent) by host
+
+## Current CBOM (latest scan per host)
+sourcetype="veloce:qsearch:scan" | stats latest(scan_id) as scan_id by host
+| join type=inner host scan_id [search sourcetype="veloce:qsearch:asset"]
+| table host algorithm classification priority occurrences target | sort host priority -occurrences
+
+## Alert: new quantum-vulnerable crypto since the previous scan
+sourcetype="veloce:qsearch:change" change=new classification=quantum-vulnerable
+| stats count values(algorithm) as algorithms values(location) as locations by host scan_id priority
+
+## Alert: algorithm never seen before on a host
+sourcetype="veloce:qsearch:scan" baseline=false | where mvcount('new_algorithms{}') > 0
+| table _time host scan_id new_algorithms{}
+
+## P1 findings to migrate first
+sourcetype="veloce:qsearch:finding" priority=P1 | dedup finding_id
+| table host algorithm location line target

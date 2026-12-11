@@ -95,8 +95,11 @@ def test_evaluation_assigns_priority_and_replacement(scan):
     counts = ev["counts"]
     assert counts["total"] == len(doc["findings"])
     assert sum(ev["priorities"].values()) == counts["quantum_vulnerable"]
+    # Names only mentioned in comments or docs are counted, but are not assets.
+    mentions = sum(1 for f in doc["findings"] if f["provenance"].startswith("mentioned"))
+    assert counts["mentions"] == mentions == 1     # "// uses ML-KEM via veloce agent"
     assert sum(a["occurrences"] for a in ev["assets"]) == \
-        counts["total"] - counts["blind_spots"]
+        counts["total"] - counts["blind_spots"] - mentions
     order = [a["priority"] for a in ev["assets"]]
     assert order == sorted(order, key=["P1", "P2", "P3", "none"].index)
     assert isinstance(ev["readiness_percent"], int)

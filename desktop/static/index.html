@@ -118,39 +118,65 @@
             <button id="remove-key" class="quiet-button inline">Remove key</button>
           </div>
 
-          <article class="panel scope-panel">
-            <div class="panel-heading">
-              <h3>Scan scope</h3>
-              <button id="choose-folder" class="secondary-button">Add folder</button>
-            </div>
-            <ul id="watch-folders" class="folder-list"></ul>
-          </article>
+          <div class="scope-grid">
+            <article class="panel scope-panel">
+              <div class="panel-heading">
+                <h3>Scan scope</h3>
+                <span class="scope-actions">
+                  <button id="skip-folder" class="quiet-button inline">Skip folder</button>
+                  <button id="choose-folder" class="secondary-button">Add folder</button>
+                </span>
+              </div>
+              <ul id="watch-folders" class="folder-list"></ul>
+            </article>
 
-          <article class="panel scope-panel">
-            <div class="panel-heading">
-              <h3>Scan schedule</h3>
-              <label class="switch">
-                <input type="checkbox" id="schedule-enabled" aria-label="Automatic scans">
-                <span class="slider"></span>
-              </label>
-            </div>
-            <div class="schedule-row">
-              <label for="schedule-every">Scan every</label>
-              <input id="schedule-every" type="number" min="1" max="999" step="1" inputmode="numeric">
-              <select id="schedule-unit" aria-label="Interval unit">
-                <option value="minutes">minutes</option>
-                <option value="hours">hours</option>
-                <option value="days">days</option>
-                <option value="weeks">weeks</option>
-              </select>
-              <button id="schedule-save" class="secondary-button">Save</button>
-              <span id="schedule-next" class="schedule-next"></span>
-            </div>
-          </article>
+            <article class="panel schedule-panel">
+              <div class="panel-heading">
+                <h3>Scan schedule</h3>
+                <label class="switch">
+                  <input type="checkbox" id="schedule-enabled" aria-label="Automatic scans">
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="schedule-row">
+                <label for="schedule-every">Scan every</label>
+                <input id="schedule-every" type="number" min="1" max="999" step="1" inputmode="numeric">
+                <select id="schedule-unit" aria-label="Interval unit">
+                  <option value="minutes">minutes</option>
+                  <option value="hours">hours</option>
+                  <option value="days">days</option>
+                  <option value="weeks">weeks</option>
+                </select>
+                <button id="schedule-save" class="secondary-button">Save</button>
+              </div>
+              <dl class="schedule-facts">
+                <div><dt>Background</dt><dd><span id="schedule-background" class="flow-state off">Checking</span></dd></div>
+                <div><dt>Last scan</dt><dd id="schedule-last">—</dd></div>
+                <div><dt>Next scan</dt><dd id="schedule-next">—</dd></div>
+                <div><dt>Reports kept</dt><dd class="keep-row"><input id="keep-reports" type="number" min="2" max="500" step="1" inputmode="numeric" aria-label="Reports kept"><button id="keep-save" class="quiet-button inline">Save</button><small id="keep-size"></small></dd></div>
+              </dl>
+              <p id="schedule-note" class="field-note">Scans also run while Veloce is closed. Each scan is saved as a dated report folder.</p>
+            </article>
+
+            <article class="panel endpoints-panel">
+              <div class="panel-heading">
+                <h3>External endpoints (TLS)</h3>
+                <button id="tls-check" class="secondary-button">Check now</button>
+              </div>
+              <p class="field-note endpoints-intro">Checks whether your public servers agree to post-quantum key exchange (X25519MLKEM768, the ML-KEM hybrid). Each scan checks them again and adds the results to the report and CBOM.</p>
+              <form id="tls-add" class="path-row compact">
+                <input id="tls-endpoint" placeholder="www.example.com or host:8443" spellcheck="false" autocomplete="off" aria-label="Host name">
+                <button type="submit" class="secondary-button">Add</button>
+              </form>
+              <ul id="tls-endpoints" class="folder-list endpoint-list"></ul>
+              <p id="tls-checked" class="field-note"></p>
+            </article>
+          </div>
 
           <div id="scan-progress" class="progress-panel hidden" aria-live="polite">
             <div class="spinner" aria-hidden="true"></div>
-            <strong>qSearch is scanning</strong>
+            <strong id="scan-progress-label">qSearch is scanning</strong>
+            <button id="stop-scan" class="secondary-button progress-stop">Stop scan</button>
           </div>
 
           <div id="scan-results" class="hidden">
@@ -160,6 +186,23 @@
               <article class="metric-card danger"><span class="metric-label">Migrate first (P1)</span><strong id="p1-count">0</strong><small id="priority-detail"></small></article>
               <article class="metric-card success"><span class="metric-label">PQC-ready</span><strong id="pqc-count">0</strong><small>Findings</small></article>
             </div>
+
+            <article id="changes-panel" class="panel changes-panel hidden">
+              <div class="panel-heading"><h3>What changed since the last scan</h3><span id="changes-note" class="tag"></span></div>
+              <p id="changes-baseline" class="muted changes-baseline hidden">This is the first scan on this computer. It is the baseline: changes appear after the next scan.</p>
+              <div id="changes-body" class="changes-body">
+                <div class="changes-stats">
+                  <div class="change-stat"><span class="metric-label">New findings</span><strong id="changes-new">0</strong></div>
+                  <div class="change-stat"><span class="metric-label">Resolved</span><strong id="changes-resolved">0</strong></div>
+                  <div class="change-stat"><span class="metric-label">Readiness</span><strong id="changes-readiness">0</strong></div>
+                  <div class="change-stat trend"><span class="metric-label">Readiness trend</span><svg id="changes-trend" class="sparkline" viewBox="0 0 160 40" preserveAspectRatio="none" aria-label="Readiness over recent scans"></svg></div>
+                </div>
+                <div id="changes-algorithms" class="change-chips"></div>
+                <ul id="changes-list" class="change-list"></ul>
+              </div>
+            </article>
+
+            <div id="report-hints" class="hint-list hidden" role="note"></div>
 
             <article class="panel findings-panel">
               <div class="panel-heading"><h3>Cryptographic assets (CBOM)</h3><span id="cbom-note" class="tag"></span></div>
@@ -190,6 +233,119 @@
                 </table>
               </div>
             </details>
+
+            <article id="migrate-panel" class="panel migrate-panel">
+              <div class="migrate-head">
+                <div>
+                  <h3>Migrate CBOM</h3>
+                  <p class="muted">Send this scan's CycloneDX 1.6 CBOM and findings to your security platforms.</p>
+                </div>
+                <button id="migrate-toggle" class="primary-button" aria-expanded="false" aria-controls="migrate-body">Migrate</button>
+              </div>
+              <div id="migrate-body" class="migrate-body hidden">
+                <div class="dest-grid">
+                  <section class="dest-card" data-target="splunk">
+                    <header>
+                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>Splunk</strong></label>
+                      <span class="flow-state off dest-state">Not set up</span>
+                    </header>
+                    <p class="dest-desc">HTTP Event Collector. Scan, CBOM asset, finding and change events (sourcetype veloce:qsearch:*).</p>
+                    <div class="dest-fields">
+                      <label>HEC URL<input data-key="url" type="url" placeholder="https://splunk.example.mil:8088" spellcheck="false"></label>
+                      <label>HEC token<input data-secret type="password" autocomplete="off" placeholder="Paste the HEC token" spellcheck="false"></label>
+                      <label>Index (optional)<input data-key="index" placeholder="main" spellcheck="false"></label>
+                      <label>CA certificate file (optional)<input data-key="ca_file" placeholder="C:\certs\splunk-ca.pem" spellcheck="false"></label>
+                      <label class="check"><input data-key="verify_tls" type="checkbox" checked> Verify the TLS certificate</label>
+                    </div>
+                    <footer>
+                      <label class="check"><input data-key="auto" type="checkbox"> After every scan</label>
+                      <span class="dest-actions"><button class="quiet-button inline dest-test">Test</button><button class="secondary-button dest-save">Save</button></span>
+                    </footer>
+                    <p class="dest-last field-note"></p>
+                  </section>
+
+                  <section class="dest-card" data-target="sentinel">
+                    <header>
+                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>Microsoft Sentinel</strong></label>
+                      <span class="flow-state off dest-state">Not set up</span>
+                    </header>
+                    <p class="dest-desc">Azure Monitor Logs Ingestion API into the table VeloceQSearch_CL. Azure and Azure Government.</p>
+                    <div class="dest-fields">
+                      <label>Cloud<select data-key="cloud" class="select"><option value="public">Azure</option><option value="usgov">Azure Government</option></select></label>
+                      <label>Tenant ID<input data-key="tenant_id" placeholder="00000000-0000-0000-0000-000000000000" spellcheck="false"></label>
+                      <label>Client ID<input data-key="client_id" placeholder="App registration (client) ID" spellcheck="false"></label>
+                      <label>Client secret<input data-secret type="password" autocomplete="off" placeholder="Paste the client secret" spellcheck="false"></label>
+                      <label>Ingestion endpoint<input data-key="ingestion_endpoint" type="url" placeholder="https://….ingest.monitor.azure.com" spellcheck="false"></label>
+                      <label>DCR immutable ID<input data-key="dcr_immutable_id" placeholder="dcr-…" spellcheck="false"></label>
+                      <label>Stream<input data-key="stream_name" placeholder="Custom-VeloceQSearch" spellcheck="false"></label>
+                    </div>
+                    <footer>
+                      <label class="check"><input data-key="auto" type="checkbox"> After every scan</label>
+                      <span class="dest-actions"><button class="quiet-button inline dest-test">Test</button><button class="secondary-button dest-save">Save</button></span>
+                    </footer>
+                    <p class="dest-last field-note"></p>
+                  </section>
+
+                  <section class="dest-card" data-target="sonarqube">
+                    <header>
+                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>SonarQube</strong></label>
+                      <span class="flow-state off dest-state">Not set up</span>
+                    </header>
+                    <p class="dest-desc">Writes veloce-sonar-issues.json into the project. sonar-scanner imports it with sonar.externalIssuesReportPaths.</p>
+                    <div class="dest-fields">
+                      <label>Project folder<span class="path-row compact"><input data-key="project_dir" placeholder="C:\src\my-project" spellcheck="false"><button class="secondary-button dest-browse" data-browse="project_dir">Choose</button></span></label>
+                      <label class="check"><input data-key="include_pqc_ready" type="checkbox"> Also report PQC-ready code</label>
+                    </div>
+                    <footer>
+                      <label class="check"><input data-key="auto" type="checkbox"> After every scan</label>
+                      <span class="dest-actions"><button class="quiet-button inline dest-test">Test</button><button class="secondary-button dest-save">Save</button></span>
+                    </footer>
+                    <p class="dest-last field-note"></p>
+                  </section>
+
+                  <section class="dest-card" data-target="cbom">
+                    <header>
+                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>AQtive Guard / CBOM file</strong></label>
+                      <span class="flow-state off dest-state">Not set up</span>
+                    </header>
+                    <p class="dest-desc">Validated CycloneDX 1.6 file for SandboxAQ AQtive Guard (Data sources → CBOM) and other CBOM tools.</p>
+                    <div class="dest-fields">
+                      <label>Export folder<span class="path-row compact"><input data-key="output_dir" spellcheck="false"><button class="secondary-button dest-browse" data-browse="output_dir">Choose</button></span></label>
+                    </div>
+                    <footer>
+                      <label class="check"><input data-key="auto" type="checkbox"> After every scan</label>
+                      <span class="dest-actions"><button class="quiet-button inline dest-test">Test</button><button class="secondary-button dest-save">Save</button></span>
+                    </footer>
+                    <p class="dest-last field-note"></p>
+                  </section>
+
+                  <section class="dest-card" data-target="r2">
+                    <header>
+                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>Cloudflare R2</strong></label>
+                      <span class="flow-state off dest-state">Not set up</span>
+                    </header>
+                    <p class="dest-desc">Uploads each scan's CycloneDX 1.6 CBOM and a summary to an R2 bucket: prefix/computer/date-time/, plus a latest/ copy. Any S3-compatible storage works with an endpoint URL.</p>
+                    <div class="dest-fields">
+                      <label>Account ID<input data-key="account_id" placeholder="32-character ID from the R2 page" spellcheck="false" autocomplete="off"></label>
+                      <label>Bucket<input data-key="bucket" placeholder="veloce-cboms" spellcheck="false" autocomplete="off"></label>
+                      <label>Access key ID<input data-key="access_key_id" spellcheck="false" autocomplete="off"></label>
+                      <label>Secret access key<input data-secret type="password" autocomplete="off" placeholder="Paste the secret access key" spellcheck="false"></label>
+                      <label>Folder in the bucket<input data-key="prefix" placeholder="veloce" spellcheck="false"></label>
+                      <label>S3 endpoint (optional, instead of account ID)<input data-key="endpoint" placeholder="http://localhost:8333 for a local test" spellcheck="false"></label>
+                    </div>
+                    <footer>
+                      <label class="check"><input data-key="auto" type="checkbox"> After every scan</label>
+                      <span class="dest-actions"><button class="quiet-button inline dest-test">Test</button><button class="secondary-button dest-save">Save</button></span>
+                    </footer>
+                    <p class="dest-last field-note"></p>
+                  </section>
+                </div>
+                <div class="migrate-actions">
+                  <span id="migrate-status" class="field-note">Choose one or more destinations, then send.</span>
+                  <button id="migrate-send" class="primary-button" disabled>Send to selected</button>
+                </div>
+              </div>
+            </article>
           </div>
         </div>
       </section>

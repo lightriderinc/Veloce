@@ -1,0 +1,280 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Veloce Connect: custom table VeloceQSearch_CL and a direct-ingestion DCR for the Logs Ingestion API, plus the role assignment for the sending app."
+  },
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Log Analytics workspace that Microsoft Sentinel uses (same resource group as this deployment)."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Must be the workspace region."
+      }
+    },
+    "dcrName": {
+      "type": "string",
+      "defaultValue": "dcr-veloce-qsearch"
+    },
+    "principalId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Object ID of the app registration's service principal that sends data. Leave empty to assign the role yourself."
+      }
+    },
+    "retentionInDays": {
+      "type": "int",
+      "defaultValue": 90,
+      "minValue": 4,
+      "maxValue": 730
+    }
+  },
+  "variables": {
+    "tableName": "VeloceQSearch_CL",
+    "streamName": "Custom-VeloceQSearch",
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/tables",
+      "apiVersion": "2022-10-01",
+      "name": "[format('{0}/{1}', parameters('workspaceName'), variables('tableName'))]",
+      "properties": {
+        "plan": "Analytics",
+        "retentionInDays": "[parameters('retentionInDays')]",
+        "schema": {
+          "name": "[variables('tableName')]",
+          "columns": [
+            {
+              "name": "TimeGenerated",
+              "type": "datetime"
+            },
+            {
+              "name": "RecordType",
+              "type": "string"
+            },
+            {
+              "name": "ScanId",
+              "type": "string"
+            },
+            {
+              "name": "Host",
+              "type": "string"
+            },
+            {
+              "name": "Algorithm",
+              "type": "string"
+            },
+            {
+              "name": "Classification",
+              "type": "string"
+            },
+            {
+              "name": "Risk",
+              "type": "string"
+            },
+            {
+              "name": "Priority",
+              "type": "string"
+            },
+            {
+              "name": "Target",
+              "type": "string"
+            },
+            {
+              "name": "Service",
+              "type": "string"
+            },
+            {
+              "name": "Location",
+              "type": "string"
+            },
+            {
+              "name": "Line",
+              "type": "int"
+            },
+            {
+              "name": "Occurrences",
+              "type": "int"
+            },
+            {
+              "name": "FindingId",
+              "type": "string"
+            },
+            {
+              "name": "Change",
+              "type": "string"
+            },
+            {
+              "name": "ReadinessPercent",
+              "type": "int"
+            },
+            {
+              "name": "QuantumVulnerable",
+              "type": "int"
+            },
+            {
+              "name": "PqcReady",
+              "type": "int"
+            },
+            {
+              "name": "Details",
+              "type": "dynamic"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "apiVersion": "2023-03-11",
+      "name": "[parameters('dcrName')]",
+      "location": "[parameters('location')]",
+      "kind": "Direct",
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces/tables', parameters('workspaceName'), variables('tableName'))]"
+      ],
+      "properties": {
+        "description": "Lightrider Veloce qSearch discovery records (scan, asset, finding, change).",
+        "streamDeclarations": {
+          "Custom-VeloceQSearch": {
+            "columns": [
+              {
+                "name": "TimeGenerated",
+                "type": "datetime"
+              },
+              {
+                "name": "RecordType",
+                "type": "string"
+              },
+              {
+                "name": "ScanId",
+                "type": "string"
+              },
+              {
+                "name": "Host",
+                "type": "string"
+              },
+              {
+                "name": "Algorithm",
+                "type": "string"
+              },
+              {
+                "name": "Classification",
+                "type": "string"
+              },
+              {
+                "name": "Risk",
+                "type": "string"
+              },
+              {
+                "name": "Priority",
+                "type": "string"
+              },
+              {
+                "name": "Target",
+                "type": "string"
+              },
+              {
+                "name": "Service",
+                "type": "string"
+              },
+              {
+                "name": "Location",
+                "type": "string"
+              },
+              {
+                "name": "Line",
+                "type": "int"
+              },
+              {
+                "name": "Occurrences",
+                "type": "int"
+              },
+              {
+                "name": "FindingId",
+                "type": "string"
+              },
+              {
+                "name": "Change",
+                "type": "string"
+              },
+              {
+                "name": "ReadinessPercent",
+                "type": "int"
+              },
+              {
+                "name": "QuantumVulnerable",
+                "type": "int"
+              },
+              {
+                "name": "PqcReady",
+                "type": "int"
+              },
+              {
+                "name": "Details",
+                "type": "dynamic"
+              }
+            ]
+          }
+        },
+        "destinations": {
+          "logAnalytics": [
+            {
+              "workspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspaceName'))]",
+              "name": "veloceWorkspace"
+            }
+          ]
+        },
+        "dataFlows": [
+          {
+            "streams": [
+              "Custom-VeloceQSearch"
+            ],
+            "destinations": [
+              "veloceWorkspace"
+            ],
+            "transformKql": "source",
+            "outputStream": "[format('Custom-{0}', variables('tableName'))]"
+          }
+        ]
+      }
+    },
+    {
+      "condition": "[not(empty(parameters('principalId')))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Insights/dataCollectionRules', parameters('dcrName'))]",
+      "name": "[guid(resourceId('Microsoft.Insights/dataCollectionRules', parameters('dcrName')), parameters('principalId'), variables('roleDefinitionId'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/dataCollectionRules', parameters('dcrName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[variables('roleDefinitionId')]",
+        "principalId": "[parameters('principalId')]",
+        "principalType": "ServicePrincipal"
+      }
+    }
+  ],
+  "outputs": {
+    "ingestionEndpoint": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Insights/dataCollectionRules', parameters('dcrName')), '2023-03-11').endpoints.logsIngestion]"
+    },
+    "dcrImmutableId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Insights/dataCollectionRules', parameters('dcrName')), '2023-03-11').immutableId]"
+    },
+    "streamName": {
+      "type": "string",
+      "value": "[variables('streamName')]"
+    }
+  }
+}

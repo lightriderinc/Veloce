@@ -170,6 +170,44 @@ fn hash_suffix(text: &str) -> &'static str {
 // CycloneDX description of a qSearch algorithm label. `bits` is the observed
 // key length (0 when not observed); `hint` is text that may name a curve.
 pub fn describe(label: &str, bits: u32, hint: &str) -> Alg {
+    // Windows CNG names (BCryptEnumAlgorithms): RSA, RSA_SIGN, DH, DSA,
+    // ECDH_P256, ECDSA_P384, 3DES_112, ML-KEM ...
+    if let Some(cng) = label.strip_prefix("Windows CNG algorithm: ") {
+        let u = cng.trim().to_uppercase();
+        if u == "RSA" || u == "RSA_SIGN" {
+            return rsa(bits);
+        }
+        if u.starts_with("ECDH") {
+            return ec("ECDH", "key-agree", curve_name(&u));
+        }
+        if u.starts_with("ECDSA") {
+            return ec("ECDSA", "signature", curve_name(&u));
+        }
+        if u.starts_with("3DES") {
+            return describe("3DES", 0, "");
+        }
+        if u == "DES" || u == "DESX" {
+            return describe("kernel algorithm: des", 0, "");
+        }
+        if u == "MD4" {
+            return describe("kernel algorithm: md4", 0, "");
+        }
+        if u == "MD2" {
+            let mut a = alg("MD2", "hash");
+            a.functions = &["digest"];
+            a.quantum = Some(0);
+            a.oid = "1.2.840.113549.2.2".to_string();
+            return a;
+        }
+        if u == "RC2" {
+            let mut a = alg("RC2", "block-cipher");
+            a.functions = &["encrypt", "decrypt"];
+            a.quantum = Some(0);
+            a.oid = "1.2.840.113549.3.2".to_string();
+            return a;
+        }
+        return describe(&u, bits, hint);
+    }
     let kernel = label.strip_prefix("kernel algorithm: ");
     let key = kernel
         .or_else(|| label.strip_prefix("SSH host key: "))
@@ -448,6 +486,9 @@ fn kind(asset: &Asset) -> Kind {
     let service = |s: &str| asset.services.iter().any(|v| v == s);
     if n.starts_with("tool:") || n.starts_with("process crypto usage") {
         Kind::Application
+    } else if n.starts_with("Windows CNG:") {
+        // The count of registered CNG algorithms: a property of the host.
+        Kind::Setting
     } else if n.starts_with("kernel crypto API:") || asset.asset_type == "library" {
         Kind::Library
     } else if n.starts_with("sshd policy:") {
@@ -551,7 +592,12 @@ pub fn write(
     now: u64,
 ) {
     let mut by_label: BTreeMap<&str, Vec<&Finding>> = BTreeMap::new();
-    for f in findings.iter().filter(|f| f.service != "coverage limitation") {
+    // A name only mentioned in a comment or documentation is not evidence
+    // of the algorithm.
+    for f in findings
+        .iter()
+        .filter(|f| f.service != "coverage limitation" && !f.provenance.starts_with("mentioned"))
+    {
         by_label.entry(f.algorithm.as_str()).or_default().push(f);
     }
     let mut b = Builder {
@@ -755,6 +801,54 @@ pub fn write(
         members.push(("properties".to_string(), J::Arr(props)));
         members.push(("evidence".to_string(), evidence(hits)));
         b.push(&cert_ref, J::Obj(members));
+    }
+
+    // One component per private-key file (PEM "BEGIN ... PRIVATE KEY"),
+    // pointing at its algorithm. A key only named in a comment or a
+    // document is not one.
+    let mut keys: BTreeMap<(&str, &str), Vec<&Finding>> = BTreeMap::new();
+    for f in findings.iter().filter(|f| {
+        f.service == "key material at rest" && !f.provenance.starts_with("mentioned")
+    }) {
+        keys.entry((f.asset.as_str(), f.algorithm.as_str())).or_default().push(f);
+    }
+    for (n, ((file, label), hits)) in keys.iter().enumerate() {
+        let key_ref = format!("veloce-private-key-{}", n + 1);
+        let a = describe(label, 0, "");
+        let alg_ref = b.algorithm_ref(&a);
+        b.link(&key_ref, &alg_ref);
+        let file_name = Path::new(file)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| file.to_string());
+        let first = hits[0];
+        let mut props = vec![
+            prop("veloce:classification", &first.classification),
+            prop("veloce:risk", &first.risk),
+            prop("veloce:priority", crate::evaluation::priority(first)),
+        ];
+        let target = crate::evaluation::target(first);
+        if !target.is_empty() {
+            props.push(prop("veloce:target", target));
+        }
+        b.push(
+            &key_ref,
+            jobj! {
+                "type" => J::s("cryptographic-asset"),
+                "bom-ref" => J::s(&key_ref),
+                "name" => J::s(&format!("{} private key ({})", a.name, file_name)),
+                "cryptoProperties" => jobj! {
+                    "assetType" => J::s("related-crypto-material"),
+                    "relatedCryptoMaterialProperties" => jobj! {
+                        "type" => J::s("private-key"),
+                        "algorithmRef" => J::s(&alg_ref),
+                        "format" => J::s("PEM"),
+                    },
+                },
+                "properties" => J::Arr(props),
+                "evidence" => evidence(hits),
+            },
+        );
     }
 
     // The subject of the BOM and the dependency graph: the subject uses every

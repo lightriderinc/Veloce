@@ -224,6 +224,14 @@ fn parse_value(c: &[char], pos: &mut usize, depth: usize) -> Option<J> {
 }
 
 impl J {
+    // Member of an object.
+    pub fn member(&self, key: &str) -> Option<&J> {
+        match self {
+            J::Obj(members) => members.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
     // String member of an object; numbers and booleans are rendered as text.
     pub fn text(&self, key: &str) -> String {
         match self {

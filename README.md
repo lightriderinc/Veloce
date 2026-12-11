@@ -111,6 +111,13 @@ discovery-only build instructions and the platform certification boundaries,
 [`docs/windows.md`](docs/windows.md) for the Windows runtime build and
 launcher, and [`docs/macos.md`](docs/macos.md) for macOS.
 
+qSearch also runs on a schedule (any interval from 15 minutes to 366 days,
+through the operating-system scheduler, so also while the application is closed), keeps
+every scan as a dated report with a validated CycloneDX 1.6 CBOM, shows what
+changed since the previous scan, and migrates results to Splunk, Microsoft
+Sentinel, SonarQube and CBOM tools such as SandboxAQ AQtive Guard. See
+[`docs/qsearch-schedule-and-migrate.md`](docs/qsearch-schedule-and-migrate.md).
+
 ## Releasing
 
 Release packages must be built natively on their target operating system.
