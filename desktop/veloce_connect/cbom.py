@@ -55,6 +55,7 @@ _ALGORITHMS: Dict[str, Tuple] = {
     "DH": ("key-agree", None, None, ["keyderive"], None, 0, "1.2.840.10046.2.1"),
     "X25519": ("key-agree", None, "Curve25519", ["keyderive"], 128, 0, "1.3.101.110"),
     "Ed25519": ("signature", None, "Edwards25519", ["sign", "verify"], 128, 0, "1.3.101.112"),
+    "Ed448": ("signature", None, "Edwards448", ["sign", "verify"], 224, 0, "1.3.101.113"),
     "MD5": ("hash", None, None, ["digest"], None, 0, "1.2.840.113549.2.5"),
     "RC4": ("stream-cipher", None, None, ["encrypt", "decrypt"], None, 0, "1.2.840.113549.3.4"),
     "3DES": ("block-cipher", "168", None, ["encrypt", "decrypt"], 112, 0, "1.2.840.113549.3.7"),
@@ -100,6 +101,7 @@ def _registered_name(name: str) -> Optional[str]:
         (("ECDSA",), "ECDSA"),
         (("CURVE25519",), "X25519"),
         (("ED25519",), "Ed25519"),
+        (("ED448",), "Ed448"),
         (("DES3", "3DES"), "3DES"),
     ):
         if u.startswith(prefixes):

@@ -465,3 +465,13 @@ def test_a_new_qsearch_build_is_flagged_in_the_changes(tmp_path):
     newer = history.record(load_run(write_report(tmp_path / "r3", fs, generated=3000), host="h"), extra={"scanner_sha256": "bb"})
     unknown = history.record(load_run(write_report(tmp_path / "r4", fs, generated=4000), host="h"))
     assert (same["scanner_changed"], newer["scanner_changed"], unknown["scanner_changed"]) == (False, True, False)
+
+
+def test_every_signature_curve_has_a_primitive():
+    """AQtive Guard maps algorithms by primitive; "unknown" would be ignored.
+    Ed448 is in AQtive Guard's signature list and qSearch reports it."""
+    from desktop.veloce_connect.cbom import _algorithm_properties, canonical_name
+    for label, oid in (("Ed25519", "1.3.101.112"), ("Ed448", "1.3.101.113")):
+        props, got = _algorithm_properties(canonical_name(label))
+        assert props["primitive"] == "signature" and got == oid
+    assert canonical_name("Windows CNG algorithm: ED448") == "Ed448"
