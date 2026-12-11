@@ -756,16 +756,20 @@ def _file_sha256(path: Path) -> str:
     return _SHA256_CACHE[key]
 
 
-def _skip_counts(report_dir: Path) -> Dict[str, int]:
+def _skip_counts(report_dir: Path) -> Dict[str, Any]:
     """What qSearch skipped, from its run log (0 for an older qSearch)."""
-    counts = {"veloce": 0, "reports": 0, "chosen": 0}
+    counts: Dict[str, Any] = {"veloce": 0, "reports": 0, "chosen": 0, "report_files": 0,
+                              "veloce_paths": []}
     names = {"skipped_veloce_folders": "veloce", "skipped_report_folders": "reports",
-             "skipped_chosen_folders": "chosen"}
+             "skipped_chosen_folders": "chosen", "skipped_report_files": "report_files"}
     try:
         for line in (report_dir / "qsearch-run.log").read_text(encoding="utf-8", errors="replace").splitlines():
             key, _, value = line.partition(":")
-            if key.strip() in names and value.strip().isdigit():
-                counts[names[key.strip()]] = int(value.strip())
+            key, value = key.strip(), value.strip()
+            if key in names and value.isdigit():
+                counts[names[key]] = int(value)
+            elif key == "skipped_veloce_folder" and value:
+                counts["veloce_paths"].append(value)
     except OSError:
         pass
     return counts

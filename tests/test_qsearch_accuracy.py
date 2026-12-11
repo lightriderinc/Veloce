@@ -164,8 +164,31 @@ def test_veloce_skips_its_own_folders_automatically(tmp_path):
     found = _scan(root, tmp_path / "out")
     assets = {Path(f["asset"]).relative_to(root).parts[0:2] for f in found if f["collector"] == "source"}
     assert assets == {("app", "real.c"), ("work", "other-crate")}
-    assert "skipped_veloce_folders: 4" in (tmp_path / "out" / "qsearch-run.log").read_text()
+    log = (tmp_path / "out" / "qsearch-run.log").read_text()
+    assert "skipped_veloce_folders: 4" in log
+    assert f"skipped_veloce_folder: {repo}" in log
     # Chosen on purpose: the whole Veloce folder is scanned.
     found = _scan(repo, tmp_path / "out2")
     assert {Path(f["asset"]).name for f in found if f["collector"] == "source"} == {"patterns.rs", "veloce_desktop.py"}
     assert "skipped_veloce_folders: 0" in (tmp_path / "out2" / "qsearch-run.log").read_text()
+
+
+def test_saved_reports_and_cboms_are_skipped(tmp_path):
+    """A scan report or CBOM saved as a single file lists algorithms; it is
+    skipped by its content, whatever its name. Ordinary JSON is scanned."""
+    root = tmp_path / "Downloads"
+    root.mkdir()
+    (root / "qsearch-1793188782096.json").write_text(json.dumps({"findings": [
+        {"asset": "a.c", "algorithm": "RSA-2048", "classification": "quantum-vulnerable"},
+        {"asset": "b.c", "algorithm": "ML-KEM", "classification": "pqc-ready"}]}, indent=2))
+    (root / "pqc_migrate-scan.json").write_text(json.dumps([
+        {"algorithm": "MD5", "classification": "quantum-vulnerable", "detail": "MD5"}]))
+    (root / "inventory.cdx.json").write_text(json.dumps({
+        "bomFormat": "CycloneDX", "specVersion": "1.6",
+        "components": [{"type": "cryptographic-asset", "name": "RSA-2048",
+                        "cryptoProperties": {"assetType": "algorithm"}}]}))
+    (root / "app-config.json").write_text(json.dumps({"tls": {"cipher": "RSA-2048"}}))
+    found = _scan(root, tmp_path / "out")
+    assert {Path(f["asset"]).name for f in found if f["collector"] == "source"} == {"app-config.json"}
+    log = (tmp_path / "out" / "qsearch-run.log").read_text()
+    assert "skipped_report_files: 3" in log

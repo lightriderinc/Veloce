@@ -329,7 +329,10 @@ function renderFolders(folders, skipped = [], auto = null) {
   const parts = [];
   if (auto && auto.veloce) parts.push(`${auto.veloce} Veloce folder${auto.veloce === 1 ? "" : "s"}`);
   if (auto && auto.reports) parts.push(`${auto.reports} report folder${auto.reports === 1 ? "" : "s"}`);
+  if (auto && auto.report_files) parts.push(`${auto.report_files} saved report${auto.report_files === 1 ? "" : "s"} or CBOM${auto.report_files === 1 ? "" : "s"}`);
   detail.textContent = parts.length ? `Last scan: ${parts.join(", ")}` : "";
+  // Which Veloce folders: shown on hover.
+  if (auto && auto.veloce_paths && auto.veloce_paths.length) label.title = auto.veloce_paths.join("\n");
   label.append(title, detail);
   const tag = document.createElement("span"); tag.className = "flow-state off"; tag.textContent = "Skipped automatically";
   item.append(label, tag);

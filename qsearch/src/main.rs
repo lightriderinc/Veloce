@@ -72,6 +72,10 @@ struct Stats {
     skipped_user_dirs: u64, // folders the client chose to skip (--skip)
     skipped_self_dirs: u64, // Veloce's own code, packages and installs
     skipped_own_files: u64,
+    // Loose scan reports and CBOMs (a findings.json saved alone, a .cdx.json):
+    // they list algorithms, they do not use them.
+    skipped_report_files: u64,
+    self_dir_paths: Vec<String>, // the Veloce folders skipped, for the log
     // Algorithm names found only in comments or documentation.
     mentions: u64,
 }
@@ -89,6 +93,27 @@ const REPORT_DIR_THRESHOLD: usize = 3;
 fn is_own_output(name: &str) -> bool {
     let name = name.to_lowercase();
     name == "veloce-sonar-issues.json" || (name.starts_with("veloce-cbom-") && name.ends_with(".cdx.json"))
+}
+
+// A scan report or CBOM saved as a single file, recognised by its content:
+// a CycloneDX BOM with cryptographic assets, a findings list carrying
+// qSearch-style classifications, or a findings CSV header.
+fn is_report_file(ext: &str, text: &str) -> bool {
+    match ext {
+        "json" => {
+            let head: String = text.chars().take(65536).filter(|c| !c.is_whitespace()).collect();
+            (head.contains("\"bomFormat\":\"CycloneDX\"")
+                && (head.contains("\"cryptoProperties\"") || head.contains("\"cryptographic-asset\"")))
+                || (head.contains("\"classification\":")
+                    && (head.contains("\"classification\":\"quantum-vulnerable\"")
+                        || head.contains("\"classification\":\"pqc-ready\"")))
+        }
+        "csv" | "txt" => {
+            let first = text.lines().next().unwrap_or("").to_lowercase();
+            first.contains("algorithm") && first.contains("classification")
+        }
+        _ => false,
+    }
 }
 
 #[derive(Clone, Default)]
@@ -472,6 +497,10 @@ fn write_run_log(
     log.push_str(&format!("skipped_chosen_folders: {}\n", stats.skipped_user_dirs));
     log.push_str(&format!("skipped_veloce_folders: {}\n", stats.skipped_self_dirs));
     log.push_str(&format!("skipped_veloce_outputs: {}\n", stats.skipped_own_files));
+    log.push_str(&format!("skipped_report_files: {}\n", stats.skipped_report_files));
+    for p in stats.self_dir_paths.iter().take(50) {
+        log.push_str(&format!("skipped_veloce_folder: {}\n", p));
+    }
     log.push_str(&format!("mentions_in_comments_or_docs: {}\n", stats.mentions));
     log.push_str(&format!("findings_total: {}\n", findings.len()));
     for class in ["quantum-vulnerable", "pqc-ready", "context"] {
@@ -582,6 +611,7 @@ fn walk_at(dir: &Path, stats: &mut Stats, f: &mut impl FnMut(&Path, &mut Stats),
             entries.iter().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect();
         if is_veloce_folder(dir, &names) {
             stats.skipped_self_dirs += 1;
+            stats.self_dir_paths.push(strip_verbatim(dir).display().to_string());
             return;
         }
     }
@@ -675,6 +705,10 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
             return;
         }
     };
+    if is_report_file(&ext, &text) {
+        stats.skipped_report_files += 1;
+        return;
+    }
     stats.files_scanned += 1;
 
     // Certificate collector: any text file containing PEM blocks.
