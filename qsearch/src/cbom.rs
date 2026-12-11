@@ -344,6 +344,22 @@ pub fn describe(label: &str, bits: u32, hint: &str) -> Alg {
             a.quantum = Some(3);
             a
         }
+        // Seen by the desktop's external TLS check (the CNSA 2.0 group and
+        // its P-256 sibling); key exchange like X25519MLKEM768.
+        "secp384r1mlkem1024 hybrid" => {
+            let mut a = alg("SecP384r1MLKEM1024", "kem");
+            a.parameter_set = "1024".to_string();
+            a.functions = &["keygen", "encapsulate", "decapsulate"];
+            a.quantum = Some(5);
+            a
+        }
+        "secp256r1mlkem768 hybrid" => {
+            let mut a = alg("SecP256r1MLKEM768", "kem");
+            a.parameter_set = "768".to_string();
+            a.functions = &["keygen", "encapsulate", "decapsulate"];
+            a.quantum = Some(3);
+            a
+        }
         _ => {
             for (prefix, primitive) in [("ML-KEM", "kem"), ("ML-DSA", "signature")] {
                 if let Some(set) = key.strip_prefix(prefix).and_then(|r| r.strip_prefix('-')) {
@@ -917,4 +933,22 @@ pub fn write(
         "dependencies" => J::Arr(dependencies),
     };
     fs::write(out.join("cbom.cdx.json"), bom.pretty()).expect("write cbom.cdx.json");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::describe;
+
+    #[test]
+    fn tls_check_groups_have_a_primitive() {
+        for (label, name, set) in [("SecP384r1MLKEM1024 hybrid", "SecP384r1MLKEM1024", "1024"),
+                                   ("SecP256r1MLKEM768 hybrid", "SecP256r1MLKEM768", "768"),
+                                   ("X25519MLKEM768 hybrid", "X25519MLKEM768", "768")] {
+            let a = describe(label, 0, "");
+            assert_eq!((a.name.as_str(), a.primitive, a.parameter_set.as_str()), (name, "kem", set), "{}", label);
+        }
+        assert_eq!(describe("ML-KEM-1024", 0, "").primitive, "kem");
+        assert_eq!(describe("ML-DSA-87", 0, "").primitive, "signature");
+        assert_eq!(describe("ECDSA/ECDH P-384", 0, "").primitive, "pke");
+    }
 }

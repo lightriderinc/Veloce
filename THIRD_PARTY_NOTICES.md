@@ -19,6 +19,16 @@ The Veloce PQC provider (libveloce-pqc) is compiled from wolfSSL
 ML-KEM / ML-DSA / SHA-3 sources of the same release and distributed as
 object code under the same agreement.
 
+## OpenSSL (optional, post-quantum TLS check)
+
+The desktop post-quantum TLS check runs the OpenSSL 3.5+ command-line program
+(`desktop/veloce_connect/pqctls.py`). OpenSSL is licensed under the Apache
+License 2.0 (https://www.openssl.org/source/license.html). Veloce does not
+include OpenSSL source. A release built with `build-release.ps1 -OpenSslDir`
+bundles the given OpenSSL binaries unmodified in the `openssl` folder of the
+payload; such a release must also carry OpenSSL's LICENSE.txt. Otherwise
+Veloce uses the OpenSSL already installed on the computer.
+
 ## qSearch collector integrations (planned, spec 4.1)
 
 Collector adapters are limited by policy to Apache-2.0, MIT, or BSD

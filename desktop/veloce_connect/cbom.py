@@ -33,6 +33,10 @@ _CANONICAL = {
     "ML-KEM (Kyber)": "ML-KEM",
     "ML-DSA (Dilithium)": "ML-DSA",
     "X25519MLKEM768 hybrid": "X25519MLKEM768",
+    "SecP384r1MLKEM1024 hybrid": "SecP384r1MLKEM1024",
+    "SecP256r1MLKEM768 hybrid": "SecP256r1MLKEM768",
+    "ECDSA P-256": "EC-secp256r1",
+    "ECDSA P-384": "EC-secp384r1",
     "RSA/EC (library keygen)": "RSA/EC keygen",
 }
 
@@ -68,6 +72,8 @@ _ALGORITHMS: Dict[str, Tuple] = {
     "ML-DSA-65": ("signature", "65", None, ["keygen", "sign", "verify"], None, 3, "2.16.840.1.101.3.4.3.18"),
     "ML-DSA-87": ("signature", "87", None, ["keygen", "sign", "verify"], None, 5, "2.16.840.1.101.3.4.3.19"),
     "X25519MLKEM768": ("combiner", "768", None, ["keygen", "encapsulate", "decapsulate"], None, 3, None),
+    "SecP384r1MLKEM1024": ("combiner", "1024", None, ["keygen", "encapsulate", "decapsulate"], None, 5, None),
+    "SecP256r1MLKEM768": ("combiner", "768", None, ["keygen", "encapsulate", "decapsulate"], None, 3, None),
     "DSA": ("signature", None, None, ["sign", "verify"], None, 0, "1.2.840.10040.4.1"),
     "SLH-DSA": ("signature", None, None, ["keygen", "sign", "verify"], None, None, None),
     "DES": ("block-cipher", "56", None, ["encrypt", "decrypt"], None, 0, "1.3.14.3.2.7"),

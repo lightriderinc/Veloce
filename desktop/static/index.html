@@ -164,7 +164,13 @@
                 <h3>External endpoints (TLS)</h3>
                 <button id="tls-check" class="secondary-button">Check now</button>
               </div>
-              <p class="field-note endpoints-intro">Checks whether your public servers agree to post-quantum key exchange (X25519MLKEM768, the ML-KEM hybrid). Each scan checks them again and adds the results to the report and CBOM.</p>
+              <p class="field-note endpoints-intro">Checks your servers for post-quantum TLS: the key exchange they agree to (ML-KEM), how they prove who they are (ML-DSA or classical signatures), whether their certificate chain is trusted and hybrid, and whether they meet a policy. Each scan checks them again and adds the results to the report and CBOM.</p>
+              <div class="tls-trust">
+                <label>Policy <select id="tls-profile" aria-label="Policy"></select></label>
+                <label class="tls-ca">Trusted CA file <input id="tls-ca-file" placeholder="Optional: a .pem file for a private or outside CA" spellcheck="false" autocomplete="off" aria-label="Trusted CA file"></label>
+                <button id="tls-trust-save" class="quiet-button inline">Save</button>
+              </div>
+              <p id="tls-tool" class="field-note"></p>
               <form id="tls-add" class="path-row compact">
                 <input id="tls-endpoint" placeholder="www.example.com or host:8443" spellcheck="false" autocomplete="off" aria-label="Host name">
                 <button type="submit" class="secondary-button">Add</button>

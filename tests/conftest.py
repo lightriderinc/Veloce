@@ -29,6 +29,9 @@ def _no_background_task(monkeypatch):
     # Nor create CBOM signing keys in the Windows key storage of the person
     # running them: signing tests use a fake key store.
     monkeypatch.setenv("VELOCE_CBOM_SIGNING", "0")
+    # The fake TLS servers answer one ClientHello only; the full post-quantum
+    # handshakes (OpenSSL 3.5) are tested in test_pqc_tls.py with real servers.
+    monkeypatch.setenv("VELOCE_PQC_TLS", "0")
 
 
 def _fips_lib():

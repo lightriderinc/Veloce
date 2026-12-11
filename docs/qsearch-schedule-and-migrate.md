@@ -49,13 +49,30 @@ Everything below lives on the **qSearch** page of Veloce Desktop.
 
 ## External endpoints (TLS)
 
-The qSearch tab has a list of host names (for example `www.example.com` or `host:8443`). For each one, Veloce opens a TLS connection that offers the post-quantum hybrid key exchange X25519MLKEM768 (what Chrome, Firefox and Cloudflare use) next to the classical groups, and records what the server chose. It stops after the server's first answer and sends no data. A second, ordinary connection reads the server certificate's key type.
+The qSearch tab has a list of host names (for example `www.example.com` or `host:8443`). Each one gets two checks.
 
-* **Post-quantum ready**: TLS 1.3 and the server chose X25519MLKEM768.
+**Key exchange (always).** Veloce opens a TLS connection that offers the post-quantum key exchanges (X25519MLKEM768, as Chrome, Firefox and Cloudflare use, plus SecP384r1MLKEM1024, SecP256r1MLKEM768 and ML-KEM-1024/768) next to the classical groups, and records what the server chose. It stops after the server's first answer and sends no data. A second, ordinary connection reads the server certificate's key type.
+
+* **Post-quantum key exchange** (or **Post-quantum ready** without the full check): TLS 1.3 and the server chose an ML-KEM group.
 * **Quantum-vulnerable** (P1): the server chose a classical group (X25519, P-256) or only speaks TLS 1.2. Its RSA or EC certificate is also listed (P2, target ML-DSA).
 * **Not reachable**: name not found, refused, or timed out. Listed in the scan summary, not counted as a finding.
 
-**Check now** checks the list at once. Every scan, including scheduled scans, checks it again and adds the results to the report, the CBOM, "What changed" and every Migrate destination, so a server moving to ML-KEM shows up as a change. The check connects directly (it does not use a web proxy).
+**Authentication, certificate chain and policy (with OpenSSL 3.5 or later).** Veloce completes two real TLS 1.3 handshakes with the OpenSSL command-line program (Apache-2.0; ML-KEM and ML-DSA are built in) and shows, under each server:
+
+| Line | What it says |
+|---|---|
+| Authentication | The signature the server used to prove who it is: ML-DSA-44/65/87 is post-quantum; RSA, ECDSA and EdDSA are quantum-vulnerable |
+| Session | TLS version, cipher suite, key exchange of the open handshake |
+| Chain | Whether the chain is trusted, and every certificate's key and signature. Trust comes from **Trusted CA file** (a `.pem` with one or more CA certificates, for a private or outside CA) or, when that is empty, the system store (on Windows the Windows certificate store) |
+| Hybrid | A hybrid certificate: X9.146 (a classical key and signature plus an alternative post-quantum one in extensions) or a composite ML-DSA signature. OpenSSL checks only the classical signature of an X9.146 certificate |
+| Policy | **CNSA 2.0** (default): TLS 1.3, TLS_AES_256_GCM_SHA384, ML-KEM-1024 or SecP384r1MLKEM1024, ML-DSA-87, trusted chain. **NIST post-quantum**: TLS 1.3, any ML-KEM group, any ML-DSA level. *Pass* means the server completed a handshake limited to the policy; *fail* lists what it misses |
+
+Veloce looks for OpenSSL in this order: `VELOCE_OPENSSL` (full path to `openssl` or `openssl.exe`), an `openssl` folder bundled next to Veloce (`build-release.ps1 -OpenSslDir`), `PATH`, then `C:\Program Files\OpenSSL-Win64\bin`, FireDaemon OpenSSL 3 and Git for Windows. On Windows, any OpenSSL 3.5+ build works, for example `winget install ShiningLight.OpenSSL.Light`. Without OpenSSL 3.5 the page says so and only the key-exchange check runs. `VELOCE_PQC_TLS=0` turns the full check off.
+
+**Check now** checks the list at once. Every scan, including scheduled scans, checks it again and adds the results to the report, the CBOM, "What changed" and every Migrate destination, so a server moving to ML-KEM or ML-DSA shows up as a change. The certificate finding carries the authentication, chain and policy result in its detail. The checks connect directly (they do not use a web proxy).
+
+**Try it with a test server.** `pqc-tls-test/run_all.sh` (Linux or WSL) builds OpenSSL 3.5 and an ML-DSA-87 certificate chain under `pqc-work/pki`. Serve it with
+`pqc-work/ossl-inst/bin/openssl s_server -accept 8443 -tls1_3 -cert pq-server.pem -key pq-server.key -cert_chain pq-inter.pem -groups MLKEM1024:SecP384r1MLKEM1024`, add `localhost:8443` in Veloce, and set **Trusted CA file** to `pq-root.pem` (copied to Windows): the row shows ML-DSA-87, a trusted 2-certificate chain and CNSA 2.0 pass.
 
 ## Migrate destinations
 

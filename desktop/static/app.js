@@ -631,20 +631,88 @@ function renderEndpoints(tls) {
     } else if (!e.ok) {
       state.classList.add("warn"); state.textContent = "Not reachable"; detail.textContent = e.error || "";
     } else if (e.post_quantum) {
-      state.classList.add("good"); state.textContent = "Post-quantum ready";
+      // With the full check, this chip covers the key exchange only; the
+      // authentication and policy result sit beside it.
+      state.classList.add("good");
+      state.textContent = e.pqc_tls && e.pqc_tls.available ? "Post-quantum key exchange" : "Post-quantum ready";
       detail.textContent = [e.tls_version, e.group, e.certificate_key && `certificate ${e.certificate_key}`].filter(Boolean).join(" · ");
     } else {
       state.classList.add("bad"); state.textContent = "Quantum-vulnerable";
       detail.textContent = [e.tls_version, e.group || "classical key exchange", e.certificate_key && `certificate ${e.certificate_key}`].filter(Boolean).join(" · ");
     }
     const end = document.createElement("span"); end.className = "endpoint-end";
+    const full = e.ok && e.pqc_tls && e.pqc_tls.available ? e.pqc_tls : null;
+    if (full && full.policy) {
+      const policy = document.createElement("span");
+      policy.className = "flow-state " + (full.policy.pass ? "good" : "bad");
+      policy.textContent = `${full.profile}: ${full.policy.pass ? "pass" : "fail"}`;
+      if (full.policy.reasons && full.policy.reasons.length) policy.title = full.policy.reasons.join("\n");
+      end.append(policy);
+    }
     const remove = document.createElement("button"); remove.className = "quiet-button inline"; remove.textContent = "Remove";
     remove.addEventListener("click", () => changeEndpoint("remove", e.endpoint));
     end.append(state, remove);
     item.append(name, detail, end);
+    if (full) item.append(pqcTlsDetail(full));
     list.append(item);
   });
   byId("tls-checked").textContent = tls && tls.checked_unix ? `Last checked ${new Date(tls.checked_unix * 1000).toLocaleString()}` : "";
+  renderTlsTrust(tls);
+}
+
+// The full TLS 1.3 handshake (OpenSSL 3.5): authentication, chain, policy.
+function pqcTlsDetail(full) {
+  const box = document.createElement("div"); box.className = "pqc-tls";
+  const seen = full.handshake || {};
+  const line = (label, text, kind) => {
+    const row = document.createElement("div");
+    const key = document.createElement("span"); key.className = "pqc-tls-key"; key.textContent = label;
+    const value = document.createElement("span"); value.textContent = text;
+    if (kind) value.className = kind;
+    row.append(key, value); box.append(row);
+  };
+  if (!seen.connected) {
+    line("TLS 1.3", `handshake failed: ${seen.error || "unknown error"}`, "bad-text");
+    return box;
+  }
+  line("Authentication", `${seen.signature || "unknown"}${seen.auth_post_quantum ? " (post-quantum)" : " (quantum-vulnerable)"}`,
+       seen.auth_post_quantum ? "good-text" : "bad-text");
+  line("Session", [(seen.protocol || "").replace("TLSv", "TLS "), seen.cipher, seen.group].filter(Boolean).join(" · "));
+  const commonName = (subject) => { const m = /CN=([^,/]+)/.exec(subject || ""); return m ? m[1].trim() : subject; };
+  const chain = (seen.chain || []).map((c) => `${commonName(c.subject)} (${c.key || "?"}, signed ${c.signature || "?"})`).join(" ← ");
+  line("Chain", `${seen.verified ? "trusted" : `not trusted: ${seen.verify_message || "not verified"}`} against ${full.trust}${chain ? ` · ${chain}` : ""}`,
+       seen.verified ? "" : "bad-text");
+  if (seen.hybrid) line("Hybrid", seen.hybrid + (seen.hybrid_note ? ` (${seen.hybrid_note})` : ""));
+  const policy = full.policy || {};
+  line(full.profile, policy.pass ? "meets the policy" : (policy.reasons || []).join("; "), policy.pass ? "good-text" : "bad-text");
+  return box;
+}
+
+function renderTlsTrust(tls) {
+  if (!tls) return;
+  const select = byId("tls-profile");
+  if (!select.options.length) {
+    Object.entries(tls.profiles || {}).forEach(([id, label]) => {
+      const option = document.createElement("option"); option.value = id; option.textContent = label; select.append(option);
+    });
+  }
+  if (document.activeElement !== select) select.value = tls.profile || "cnsa2";
+  const ca = byId("tls-ca-file");
+  if (document.activeElement !== ca) ca.value = tls.ca_file || "";
+  const tool = tls.pqc_tool || {};
+  byId("tls-tool").textContent = tool.available
+    ? `Full TLS 1.3 check with OpenSSL ${tool.openssl}.`
+    : `Key exchange only: ${tool.reason || "OpenSSL 3.5 not available"}. Install OpenSSL 3.5 or later (or set VELOCE_OPENSSL) for the authentication, chain and policy check.`;
+}
+
+async function saveTlsTrust() {
+  try {
+    renderEndpoints(await api("/api/qsearch/tls-trust", {method: "POST", body: JSON.stringify({
+      ca_file: byId("tls-ca-file").value, profile: byId("tls-profile").value})}));
+    showToast("Saved. Check now to use it.");
+  } catch (error) {
+    showToast(error.message);
+  }
 }
 
 async function changeEndpoint(action, endpoint) {
@@ -851,6 +919,7 @@ byId("keep-save").addEventListener("click", saveKeepReports);
 byId("keep-reports").addEventListener("keydown", (event) => { if (event.key === "Enter") saveKeepReports(); });
 byId("tls-add").addEventListener("submit", addEndpoint);
 byId("tls-check").addEventListener("click", checkEndpoints);
+byId("tls-trust-save").addEventListener("click", saveTlsTrust);
 byId("rescan").addEventListener("click", rescan);
 byId("schedule-enabled").addEventListener("change", toggleSchedule);
 byId("schedule-save").addEventListener("click", saveSchedule);

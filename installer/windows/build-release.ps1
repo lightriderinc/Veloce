@@ -33,6 +33,9 @@ param(
     [Parameter(ParameterSetName = "Discovery", Mandatory = $true)]
     [switch]$DiscoveryOnly,
     [switch]$SkipMsi,
+    # Optional: folder with OpenSSL 3.5+ (openssl.exe and its DLLs) bundled
+    # for the post-quantum TLS check. Without it the check uses OpenSSL from PATH.
+    [string]$OpenSslDir = "",
     [string]$CertificateThumbprint = "",
     [string]$TimestampUrl = "http://timestamp.digicert.com"
 )
@@ -86,6 +89,9 @@ $PythonArgs = @(
     (Join-Path $Root "scripts\build_desktop_release.py"),
     "--platform", "windows", "--arch", $Arch, "--version", $Version
 )
+if ($OpenSslDir) {
+    $PythonArgs += @("--openssl-dir", (Resolve-Path $OpenSslDir).Path)
+}
 if ($DiscoveryOnly) {
     $PythonArgs += "--discovery-only"
 } else {

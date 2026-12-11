@@ -45,7 +45,7 @@ try:  # imported as desktop.veloce_desktop (tests) ...
     from .veloce_connect.ostask import LEGACY_INTERVALS, MAX_REPEAT, OsScheduler, TaskStatus
     from .veloce_connect.records import build_records
     from .veloce_connect.secrets import SecretStore, resolve as resolve_secret
-    from .veloce_connect import signing, tlsprobe
+    from .veloce_connect import pqctls, signing, tlsprobe
     from .veloce_connect.sinks.cbom_file import CbomFileSink
     from .veloce_connect.sinks.lightrider import DEFAULT_URL as LIGHTRIDER_URL, LightriderPlatformSink
     from .veloce_connect.sinks.r2 import R2Sink
@@ -61,7 +61,7 @@ except ImportError:  # ... or run as a script / PyInstaller entry point
     from veloce_connect.ostask import LEGACY_INTERVALS, MAX_REPEAT, OsScheduler, TaskStatus
     from veloce_connect.records import build_records
     from veloce_connect.secrets import SecretStore, resolve as resolve_secret
-    from veloce_connect import signing, tlsprobe
+    from veloce_connect import pqctls, signing, tlsprobe
     from veloce_connect.sinks.cbom_file import CbomFileSink
     from veloce_connect.sinks.lightrider import DEFAULT_URL as LIGHTRIDER_URL, LightriderPlatformSink
     from veloce_connect.sinks.r2 import R2Sink
@@ -1450,18 +1450,49 @@ class DesktopService:
         _write_private_json(self._settings_path(), settings)
         return self.tls_state()
 
+    def tls_trust(self) -> Dict[str, Any]:
+        """The post-quantum TLS check's settings: the CA file that chains are
+        verified against (empty: the system store) and the policy profile."""
+        settings = _read_json(self._settings_path()) or {}
+        profile = settings.get("tls_profile")
+        return {"ca_file": str(settings.get("tls_ca_file") or ""),
+                "profile": profile if profile in pqctls.PROFILES else pqctls.DEFAULT_PROFILE}
+
+    def set_tls_trust(self, ca_file: Optional[str] = None, profile: Optional[str] = None) -> Dict[str, Any]:
+        settings = _read_json(self._settings_path()) or {}
+        if ca_file is not None:
+            ca_file = ca_file.strip().strip('"')
+            if ca_file and not Path(ca_file).expanduser().is_file():
+                raise ValueError(f"CA file not found: {ca_file}")
+            settings["tls_ca_file"] = str(Path(ca_file).expanduser()) if ca_file else ""
+        if profile is not None:
+            if profile not in pqctls.PROFILES:
+                raise ValueError("profile must be one of: " + ", ".join(pqctls.PROFILES))
+            settings["tls_profile"] = profile
+        _write_private_json(self._settings_path(), settings)
+        return self.tls_state()
+
     def tls_state(self) -> Dict[str, Any]:
         last = _read_json(self._tls_last_path()) or {}
         results = {r.get("endpoint"): r for r in last.get("results", []) if isinstance(r, dict)}
         endpoints = self.tls_endpoints()
+        trust = self.tls_trust()
+        tool = pqctls.find_openssl() if os.environ.get("VELOCE_PQC_TLS", "1") != "0" else \
+            {"path": None, "reason": "turned off (VELOCE_PQC_TLS=0)"}
         return {
             "endpoints": [dict(results.get(e) or {}, endpoint=e) for e in endpoints],
             "checked_unix": last.get("checked_unix"),
+            "ca_file": trust["ca_file"],
+            "profile": trust["profile"],
+            "profiles": {k: v["name"] for k, v in pqctls.PROFILES.items()},
+            "pqc_tool": {"available": bool(tool.get("path")), "openssl": tool.get("version"),
+                         "reason": tool.get("reason")},
         }
 
     def run_tls_check(self, endpoints: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         endpoints = self.tls_endpoints() if endpoints is None else endpoints
-        results = tlsprobe.probe_all(endpoints)
+        trust = self.tls_trust()
+        results = tlsprobe.probe_all(endpoints, ca_file=trust["ca_file"] or None, profile=trust["profile"])
         if results:
             _write_private_json(self._tls_last_path(),
                                 {"checked_unix": int(time.time()), "results": results})
@@ -2927,6 +2958,10 @@ class DesktopHandler(BaseHTTPRequestHandler):
                     str(data.get("action", "")), str(data.get("endpoint", ""))))
             elif parsed.path == "/api/qsearch/tls-check":
                 self._send_json(self.service.check_tls_now())
+            elif parsed.path == "/api/qsearch/tls-trust":
+                self._send_json(self.service.set_tls_trust(
+                    data.get("ca_file") if "ca_file" in data else None,
+                    data.get("profile") if "profile" in data else None))
             elif parsed.path == "/api/qsearch/stop":
                 self._send_json(self.service.stop_discovery())
             elif parsed.path == "/api/qsearch/schedule":

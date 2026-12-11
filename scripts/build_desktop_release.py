@@ -18,7 +18,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, NoReturn
+from typing import Dict, List, NoReturn, Optional
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -225,7 +225,7 @@ def copy_tree_files(source: Path, destination: Path) -> None:
 
 
 def pyinstaller_args(stage: Path, output: Path, work: Path,
-                     target: str, arch: str) -> List[str]:
+                     target: str, arch: str, openssl_dir: Optional[Path] = None) -> List[str]:
     separator = os.pathsep
     args = [
         sys.executable, "-m", "PyInstaller",
@@ -255,6 +255,12 @@ def pyinstaller_args(stage: Path, output: Path, work: Path,
         for path in sorted((stage / "lib").glob("*")):
             kind = "--add-data" if path.suffix == ".json" else "--add-binary"
             args.extend([kind, f"{path}{separator}lib"])
+    if openssl_dir:
+        # OpenSSL 3.5+ (Apache-2.0) for the post-quantum TLS check
+        # (desktop/veloce_connect/pqctls.py looks in <payload>/openssl/).
+        for path in sorted(openssl_dir.iterdir()):
+            if path.is_file():
+                args.extend(["--add-binary", f"{path}{separator}openssl"])
     args.append(str(ROOT / "desktop" / "veloce_desktop.py"))
     return args
 
@@ -266,6 +272,9 @@ def main() -> int:
     parser.add_argument("--version", default="1.4.0")
     parser.add_argument("--runtime-dir", type=Path,
                         help="native bin/ + lib/ payload for live FIPS operation")
+    parser.add_argument("--openssl-dir", type=Path,
+                        help="folder with OpenSSL 3.5+ (openssl[.exe] and its libraries) to bundle "
+                             "for the post-quantum TLS check; without it the check uses OpenSSL from PATH")
     parser.add_argument("--discovery-only", action="store_true",
                         help="build qSearch UI without a native FIPS agent")
     parser.add_argument("--validate-only", action="store_true",
@@ -285,6 +294,11 @@ def main() -> int:
     runtime = args.runtime_dir.resolve() if args.runtime_dir else None
     if runtime:
         validate_runtime(runtime, args.platform, args.arch)
+    openssl_dir = args.openssl_dir.resolve() if args.openssl_dir else None
+    if openssl_dir:
+        exe = openssl_dir / ("openssl.exe" if args.platform == "windows" else "openssl")
+        if not exe.is_file():
+            fail(f"--openssl-dir has no {exe.name}: {openssl_dir}")
     if args.validate_only:
         mode = "full-runtime" if runtime else "discovery-only"
         print(f"desktop release inputs valid: {args.platform}/{args.arch} ({mode})")
@@ -314,7 +328,7 @@ def main() -> int:
         import PyInstaller  # noqa: F401
     except ImportError:
         fail("PyInstaller is required: python -m pip install 'pyinstaller>=6'")
-    run(pyinstaller_args(stage, output, work, args.platform, args.arch))
+    run(pyinstaller_args(stage, output, work, args.platform, args.arch, openssl_dir))
 
     mode = "full-runtime" if runtime else "discovery-only"
     manifest = {
@@ -325,6 +339,7 @@ def main() -> int:
         "mode": mode,
         "live_fips_dashboard": runtime is not None,
         "qsearch_ui": True,
+        "openssl_bundled": openssl_dir is not None,
         "fips_claim": "Live agent evidence only; no status inferred from metadata",
     }
     manifest_path = build_root / "release-manifest.json"

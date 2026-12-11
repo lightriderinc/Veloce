@@ -8,7 +8,10 @@ It never completes the handshake and sends no application data.
 A second, ordinary TLS connection reads the server certificate to record its
 public-key algorithm (RSA or EC certificates are quantum-vulnerable).
 
-Pure Python, no extra packages.
+Pure Python, no extra packages. When OpenSSL 3.5 or later is available,
+pqctls.py then completes real TLS 1.3 handshakes to report how the server
+authenticates (ML-DSA or classical), its certificate chain, and whether it
+meets the CNSA 2.0 profile (VELOCE_PQC_TLS=0 turns that part off).
 """
 
 from __future__ import annotations
@@ -33,8 +36,13 @@ GROUPS = {
     0x0019: "secp521r1",
     0x001E: "X448",
     0x0100: "ffdhe2048",
+    0x0200: "MLKEM512",
+    0x0201: "MLKEM768",
+    0x0202: "MLKEM1024",
+    0x11EB: "SecP256r1MLKEM768",
+    0x11ED: "SecP384r1MLKEM1024",
 }
-PQ_GROUPS = {0x11EC, 0x6399}
+PQ_GROUPS = {0x11EC, 0x6399, 0x0200, 0x0201, 0x0202, 0x11EB, 0x11ED}
 _HRR_RANDOM = bytes.fromhex("CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C")
 _ML_KEM_Q = 3329
 
@@ -104,6 +112,17 @@ def _ml_kem_768_public_key() -> bytes:
     return bytes(out) + os.urandom(32)          # 1152-byte t + 32-byte rho
 
 
+def _x25519_public_key() -> bytes:
+    """A random X25519 public value that strict servers accept: RFC 7748
+    u-coordinates are below 2^255 (top bit clear), and the low-order values
+    0 and 1 are refused by some stacks (wolfSSL answers illegal_parameter)."""
+    while True:
+        u = bytearray(os.urandom(32))
+        u[31] &= 0x7F
+        if int.from_bytes(u, "little") > 1:
+            return bytes(u)
+
+
 def _ext(kind: int, body: bytes) -> bytes:
     return struct.pack("!HH", kind, len(body)) + body
 
@@ -112,12 +131,21 @@ def _vec16(body: bytes) -> bytes:
     return struct.pack("!H", len(body)) + body
 
 
-def client_hello(host: str) -> bytes:
+HELLO_GROUPS = [0x11EC, 0x11ED, 0x11EB, 0x0202, 0x0201, 0x001D, 0x0017, 0x0018]
+HELLO_SIGALGS = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0807, 0x0201,
+                 0x0904, 0x0905, 0x0906]               # + ML-DSA-44/65/87
+
+
+def client_hello(host: str, groups: Optional[List[int]] = None, sigalgs: Optional[List[int]] = None) -> bytes:
     suites = [0x1301, 0x1302, 0x1303, 0xC02B, 0xC02F, 0xC02C, 0xC030, 0xCCA9, 0xCCA8, 0x009C, 0x009D]
-    groups = [0x11EC, 0x001D, 0x0017, 0x0018]
-    sigalgs = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0807, 0x0201]
-    shares = (struct.pack("!HH", 0x11EC, 1216) + _ml_kem_768_public_key() + os.urandom(32)
-              + struct.pack("!HH", 0x001D, 32) + os.urandom(32))
+    # Key shares for X25519MLKEM768 and X25519; the other post-quantum groups
+    # (CNSA 2.0's ML-KEM-1024 and SecP384r1MLKEM1024 among them) are listed
+    # too, so a server that accepts only those answers with a retry request
+    # naming its group instead of refusing.
+    groups = HELLO_GROUPS if groups is None else groups
+    sigalgs = HELLO_SIGALGS if sigalgs is None else sigalgs
+    shares = (struct.pack("!HH", 0x11EC, 1216) + _ml_kem_768_public_key() + _x25519_public_key()
+              + struct.pack("!HH", 0x001D, 32) + _x25519_public_key())
     exts = b""
     try:
         ipaddress.ip_address(host)
@@ -242,7 +270,8 @@ def fetch_certificate(host: str, port: int, timeout: float) -> Optional[bytes]:
 
 # ----------------------------------------------------------------- the check
 
-def probe(endpoint: str, timeout: float = DEFAULT_TIMEOUT) -> Dict[str, Any]:
+def probe(endpoint: str, timeout: float = DEFAULT_TIMEOUT, ca_file: Optional[str] = None,
+          profile: Optional[str] = None) -> Dict[str, Any]:
     """Check one endpoint. Never raises: errors land in result['error']."""
     result: Dict[str, Any] = {"endpoint": endpoint, "checked_unix": int(time.time()), "ok": False}
     try:
@@ -281,21 +310,37 @@ def probe(endpoint: str, timeout: float = DEFAULT_TIMEOUT) -> Dict[str, Any]:
     if der:
         result["certificate_sha256"] = "sha256:" + hashlib.sha256(der).hexdigest()
         result["certificate_key"] = certificate_key(der)
+    if os.environ.get("VELOCE_PQC_TLS", "1") != "0":
+        from . import pqctls
+        full = pqctls.check(host, port, ca_file=ca_file, profile_id=profile or pqctls.DEFAULT_PROFILE)
+        result["pqc_tls"] = full
+        leaf = ((full.get("handshake") or {}).get("chain") or [{}])[0]
+        if leaf.get("key") and (not result.get("certificate_key")
+                                or result["certificate_key"].startswith("X.509 certificate")):
+            # Python's own TLS may not read an ML-DSA certificate; OpenSSL 3.5 does.
+            result["certificate_key"] = {"ECDSA P-256": "ECDSA/ECDH P-256",
+                                         "ECDSA P-384": "ECDSA/ECDH P-384"}.get(leaf["key"], leaf["key"])
+            result.setdefault("certificate_sha256", "tls-chain-depth-0")
     return result
 
 
-def probe_all(endpoints: List[str], timeout: float = DEFAULT_TIMEOUT, workers: int = 8) -> List[Dict[str, Any]]:
+def probe_all(endpoints: List[str], timeout: float = DEFAULT_TIMEOUT, workers: int = 8,
+              ca_file: Optional[str] = None, profile: Optional[str] = None) -> List[Dict[str, Any]]:
     endpoints = list(dict.fromkeys(endpoints))[:MAX_ENDPOINTS]
     if not endpoints:
         return []
     with ThreadPoolExecutor(max_workers=min(workers, len(endpoints))) as pool:
-        return list(pool.map(lambda e: probe(e, timeout), endpoints))
+        return list(pool.map(lambda e: probe(e, timeout, ca_file, profile), endpoints))
 
 
 def _kex_label(result: Dict[str, Any]) -> str:
     group = result.get("group")
     if group == "X25519MLKEM768":
         return "X25519MLKEM768 hybrid"
+    if group in ("SecP256r1MLKEM768", "SecP384r1MLKEM1024"):
+        return f"{group} hybrid"
+    if group and group.startswith("MLKEM"):
+        return "ML-KEM-" + group[5:]
     if group in ("X25519", "X448"):
         return group
     if group and group.startswith("secp"):
@@ -319,7 +364,7 @@ def to_findings(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             out.append(dict(base, algorithm=_kex_label(r), cryptographic_service=SERVICE_KEX,
                             classification="pqc-ready", risk="info", priority="none", target="",
                             source_of_evidence=evidence,
-                            detail=f"{r['tls_version']}: the server chose {r['group']} (post-quantum hybrid)"))
+                            detail=f"{r['tls_version']}: the server chose {r['group']} (post-quantum)"))
         else:
             chose = f"the server chose {r['group']}" if r.get("group") else "classical key exchange only"
             out.append(dict(base, algorithm=_kex_label(r), cryptographic_service=SERVICE_KEX,
@@ -329,10 +374,15 @@ def to_findings(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         key = r.get("certificate_key")
         if key:
             pq = key.startswith("ML-DSA")
+            detail = f"server certificate of {r['endpoint']} ({key} key)"
+            full = r.get("pqc_tls") or {}
+            if full.get("available") and (full.get("handshake") or {}).get("connected"):
+                from . import pqctls
+                detail += "; " + pqctls.summary(full)
             out.append(dict(base, algorithm=key, cryptographic_service=SERVICE_CERT,
                             classification="pqc-ready" if pq else "quantum-vulnerable",
                             risk="info" if pq else "medium", priority="none" if pq else "P2",
                             target="" if pq else "ML-DSA-65",
                             source_of_evidence=r["certificate_sha256"],
-                            detail=f"server certificate of {r['endpoint']} ({key} key)"))
+                            detail=detail))
     return out
