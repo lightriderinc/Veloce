@@ -1163,7 +1163,12 @@ class DesktopService:
 
     def _platform_api_key(self) -> str:
         """The activated Light Rider Cloud key (lr_live_/lr_test_), for the
-        PQC platform; empty for an EMS key or none."""
+        PQC platform; empty for an EMS key or none. VELOCE_LIGHTRIDER_API_KEY
+        overrides it, for testing against a local or dev platform with an
+        lr_test_ key from that environment's Light Rider Cloud."""
+        override = os.environ.get("VELOCE_LIGHTRIDER_API_KEY", "").strip()
+        if override:
+            return override
         if not self.license_status()["qsearch_enabled"]:
             return ""
         key = str((_read_json(self._license_path()) or {}).get("api_key", ""))

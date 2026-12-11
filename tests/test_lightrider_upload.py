@@ -76,5 +76,8 @@ def test_destination_uses_the_activated_cloud_key(tmp_path, monkeypatch):
         "api_key": KEY, "service": "platform", "state": "active", "validated_unix": stamp, "checked_unix": stamp})
     assert desktop._platform_api_key() == KEY
     assert desktop.integrations_state()["targets"]["lightrider"]["configured"]
+    # A test key for a local or dev platform, without activating it.
+    monkeypatch.setenv("VELOCE_LIGHTRIDER_API_KEY", "lr_test_" + "d" * 48)
+    assert desktop._platform_api_key() == "lr_test_" + "d" * 48
     with pytest.raises(ValueError, match="https://"):
         desktop.save_integration("lightrider", {"url": "ftp://x"})
