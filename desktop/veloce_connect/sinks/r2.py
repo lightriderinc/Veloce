@@ -87,6 +87,20 @@ def _s3_error(exc: HttpError) -> str:
     return str(exc)
 
 
+# Regional S3-compatible endpoints sign with their own region: Amazon S3
+# (s3.eu-west-1.amazonaws.com), Backblaze B2 (s3.us-west-004.backblazeb2.com),
+# Wasabi (s3.eu-central-1.wasabisys.com).
+_REGIONAL = re.compile(r"(?:^|\.)s3[.-]([a-z0-9-]+)\.(?:amazonaws\.com|backblazeb2\.com|wasabisys\.com)$")
+
+
+def endpoint_region(host: str) -> str:
+    host = (host or "").lower()
+    if host.endswith(".r2.cloudflarestorage.com"):
+        return "auto"
+    match = _REGIONAL.search(host)
+    return match.group(1) if match else "us-east-1"
+
+
 class R2Sink:
     name = "r2"
 
@@ -107,7 +121,7 @@ class R2Sink:
             raise ValueError("Enter the access key ID and the secret access key")
         self.endpoint = endpoint or f"https://{account_id}.r2.cloudflarestorage.com"
         host = urllib.parse.urlsplit(self.endpoint).hostname or ""
-        self.region = "auto" if host.endswith(".r2.cloudflarestorage.com") else "us-east-1"
+        self.region = endpoint_region(host)
         self.bucket = bucket
         self.access_key_id = access_key_id
         self.secret = secret_access_key

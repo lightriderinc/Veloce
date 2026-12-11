@@ -36,6 +36,12 @@ def test_r2_endpoint_and_settings_checks():
     sink = R2Sink("veloce-cboms", "AK", "S", account_id=ACCOUNT.upper())
     assert sink.endpoint == f"https://{ACCOUNT}.r2.cloudflarestorage.com" and sink.region == "auto"
     assert R2Sink("b-1", "AK", "S", endpoint="http://localhost:9000/").region == "us-east-1"
+    # Regional S3-compatible services sign with the region in their host name.
+    for url, region in (("https://s3.us-west-004.backblazeb2.com", "us-west-004"),
+                        ("https://s3.eu-west-1.amazonaws.com", "eu-west-1"),
+                        ("https://s3.eu-central-1.wasabisys.com", "eu-central-1"),
+                        ("https://s3.amazonaws.com", "us-east-1")):
+        assert R2Sink("b-1", "AK", "S", endpoint=url).region == region, url
     assert R2Sink("b-1", "AK", "S", account_id=ACCOUNT, prefix="/a/../b/").prefix == "a/b"
     for kwargs, message in [({}, "account ID"), ({"account_id": "xyz"}, "32-character"),
                             ({"endpoint": "ftp://x"}, "https://")]:
