@@ -106,29 +106,62 @@ pub fn write_discovery_findings(out: &Path, findings: &[Finding],
         .expect("write workbook-discovery-findings.csv");
 }
 
+/// The operating system and processor qSearch runs on, as the scanning log
+/// shows them ("Windows x86-64", "Linux arm64").
+fn platform_label() -> String {
+    let os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "macos" => "macOS",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x86-64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{} {}", os, arch)
+}
+
+/// Mentions in comments, docs, messages or test names are listed in
+/// findings.json but never counted, as in the app and executive-summary.txt.
+fn is_mention(f: &Finding) -> bool {
+    f.provenance.starts_with("mentioned")
+}
+
 pub fn write_scanning_log(out: &Path, findings: &[Finding], mode: &str,
                           version: &str, now: u64, scope: &str,
                           assets_scanned: u64) {
-    let high = findings.iter().filter(|f| f.risk == "high").count();
+    let counted = findings.iter().filter(|f| !is_mention(f)).count();
+    let mentions = findings.len() - counted;
+    let high = findings.iter().filter(|f| !is_mention(f) && f.risk == "high").count();
     let fp_note = "pending validation";
+    let operator = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default();
+    let mut notes = String::from("reference workbook: Light_Rider_CBOM_Template_Updated.xlsx");
+    if mentions > 0 {
+        notes.push_str(&format!(
+            "; {} mentions in comments, docs, messages or test names listed in findings.json, not counted",
+            mentions));
+    }
     let row = [
         format!("SCAN-{}", now),
         iso_date(now),
         format!("qSearch {} ({} collector)", version, mode),
         scope.to_string(),
-        format!("{} (linux x86-64)", hostname()),
+        format!("{} ({})", hostname(), platform_label()),
         assets_scanned.to_string(),
-        findings.len().to_string(),
+        counted.to_string(),
         String::new(), // Changed Findings: needs a prior baseline
         high.to_string(),
         String::new(), // CBOM Records Updated: set during correlation
         fp_note.to_string(),
         String::new(), // Exceptions
-        std::env::var("USER").unwrap_or_default(),
+        operator,
         "workbook-discovery-findings.csv + findings.json".to_string(),
         String::new(), // Next Scan Date: per scanning policy
-        "reference workbook: Light_Rider_CBOM_Template_Updated.xlsx"
-            .to_string(),
+        notes,
     ];
     let cells: Vec<String> = row.iter().map(|c| csv_escape(c)).collect();
     let mut w = String::from(SCANLOG_HEADERS);
@@ -137,4 +170,47 @@ pub fn write_scanning_log(out: &Path, findings: &[Finding], mode: &str,
     w.push('\n');
     fs::write(out.join("workbook-scanning-log.csv"), w)
         .expect("write workbook-scanning-log.csv");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finding(provenance: &str, risk: &str) -> Finding {
+        Finding {
+            asset: "a.py".into(),
+            algorithm: "RSA".into(),
+            service: "key establishment".into(),
+            classification: "quantum-vulnerable".into(),
+            risk: risk.into(),
+            evidence: "a.py:1".into(),
+            detail: String::new(),
+            provenance: provenance.into(),
+            confidence: if provenance.starts_with("mentioned") { "low" } else { "medium" }.into(),
+            last_observed: 0,
+            collector: "source".into(),
+            key_bits: 0,
+            cert: None,
+        }
+    }
+
+    #[test]
+    fn scanning_log_counts_findings_not_mentions_and_names_this_platform() {
+        let dir = std::env::temp_dir().join(format!("qsearch-scanlog-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let findings = vec![
+            finding("source pattern", "high"),
+            finding("source pattern", "medium"),
+            finding("mentioned in comment or documentation", "info"),
+        ];
+        write_scanning_log(&dir, &findings, "auto", "1.6.0", 0, "C:\\", 10);
+        let text = fs::read_to_string(dir.join("workbook-scanning-log.csv")).unwrap();
+        let row: Vec<&str> = text.lines().nth(1).unwrap().split(',').collect();
+        assert_eq!(row[4], format!("{} ({})", hostname(), platform_label()));
+        assert!(!row[4].contains("linux") || cfg!(target_os = "linux"));
+        assert_eq!(row[6], "2", "New Crypto Findings counts findings, not mentions");
+        assert_eq!(row[8], "1", "High-Risk Findings counts findings, not mentions");
+        assert!(text.contains("1 mentions in comments"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

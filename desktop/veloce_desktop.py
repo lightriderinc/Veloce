@@ -1668,7 +1668,7 @@ class DesktopService:
         if system == "Windows":
             ok = bool(shutil.which("pktmon"))
             return {"live": ok, "tool": "the Windows packet monitor (pktmon)",
-                    "note": "Windows asks for administrator approval once per capture." if ok else
+                    "note": "Asks for administrator approval." if ok else
                             "pktmon needs Windows 10 version 2004 or later. Open a Wireshark capture instead."}
         if system == "Linux":
             root = hasattr(os, "geteuid") and os.geteuid() == 0

@@ -46,12 +46,14 @@ const PAGE_TITLES = {
   dashboard: "Dashboard",
   qsearch: "qSearch",
   kex: "Key exchange",
+  docs: "Documentation",
 };
 
 function switchPage(page) {
   document.querySelectorAll(".page").forEach((item) => item.classList.toggle("active", item.id === `${page}-page`));
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
   setText("page-title", PAGE_TITLES[page] || page);
+  window.scrollTo(0, 0);
   if (page === "dashboard") refreshFips();
 }
 
@@ -99,6 +101,7 @@ function renderFips(snapshot) {
   const livePill = document.querySelector(".live-pill");
   livePill.classList.toggle("live", approved);
   livePill.classList.toggle("failed", live && !approved);
+  livePill.classList.toggle("hidden", !live);
   setText("live-label", live ? (approved ? "Agent healthy" : "Agent degraded") : "Agent unavailable");
 
   const status = snapshot.status || {};
@@ -297,7 +300,7 @@ function renderFolders(folders, skipped = [], auto = null) {
   list.replaceChildren();
   const host = document.createElement("li");
   const hostPath = document.createElement("span"); hostPath.className = "folder-path"; hostPath.textContent = "This computer";
-  const hostKind = document.createElement("span"); hostKind.className = "folder-kind"; hostKind.textContent = "Libraries, certificates, SSH and TLS configuration, processes";
+  const hostKind = document.createElement("span"); hostKind.className = "folder-kind"; hostKind.textContent = "Libraries, certificates, TLS and SSH settings";
   host.append(hostPath, hostKind);
   list.append(host);
   folders.forEach((folder) => {
@@ -350,7 +353,6 @@ function renderDiscovery(discovery, result, available) {
   if (!available) status = "qSearch is not included in this build.";
   else if (running) status = discovery.trigger === "background" ? "A scheduled scan is running in the background." : "Scanning now.";
   else if (discovery.state === "failed") status = `The last run failed: ${discovery.error}`;
-  else if (discovery.state === "stopped") status = "Scan stopped.";
   else if (result) status = `Last scan ${formatAge(result.generated_unix) || "just now"}.`;
   if ((discovery.skipped_folders || []).length) status += ` Not found: ${discovery.skipped_folders.join(", ")}.`;
   setText("discovery-status", status);
@@ -376,7 +378,7 @@ function renderSchedule(schedule) {
   if (schedule.enabled) {
     const due = schedule.next_due_unix * 1000;
     next = !due ? "Soon" : (due <= Date.now() ? "Now" : formatWhen(schedule.next_due_unix));
-    if (schedule.catch_up_unix) next += " (catching up a scan missed while the computer was off or asleep)";
+    if (schedule.catch_up_unix) next += " (missed scan)";
   }
   setText("schedule-next", next);
   // Background task (Windows Task Scheduler, systemd, launchd): scans while
@@ -387,28 +389,24 @@ function renderSchedule(schedule) {
   else if (!bg.chosen) setFlowState("schedule-background", "Only while Veloce is open", "warn");
   else setFlowState("schedule-background", "Not registered", "bad");
   const last = schedule.last_completed_unix;
-  let lastText = last ? `${formatWhen(last)}${schedule.last_trigger && !schedule.last_outcome ? ` (${TRIGGER_TEXT[schedule.last_trigger] || schedule.last_trigger})` : ""}` : "Not yet";
-  if (schedule.last_outcome) lastText += ` · ${schedule.last_outcome} at ${formatWhen(schedule.last_attempt_unix)}`;
-  setText("schedule-last", lastText);
+  setText("schedule-last", last ? formatWhen(last) : "Not yet");
   // Waking for scans: Windows only, and only with the background task.
   byId("wake-row").classList.toggle("hidden", !schedule.wake_supported);
   const wake = byId("schedule-wake");
   wake.checked = schedule.wake === true;
   wake.disabled = !schedule.enabled;
-  let note;
-  if (!schedule.enabled) note = "Automatic scans are off. Use Scan now, or switch on to scan in the background, also while Veloce is closed.";
-  else if (bg.registered) note = `${bg.mechanism || "The background task"} runs the scans, also while Veloce is closed (while you are signed in). ` +
-    (bg.wake ? "A sleeping computer is woken for the scan when it is plugged in; " : "") +
-    "a scan missed while the computer was off or asleep runs 10 minutes after it is back.";
-  else if (!bg.chosen) note = "Save an interval to also scan while Veloce is closed.";
-  else note = bg.detail || "The background task is not registered; scans run while Veloce is open.";
-  note += " Each scan is a dated report folder.";
+  // Only what needs action is shown.
+  let note = "";
+  if (schedule.enabled && !bg.registered) {
+    note = !bg.chosen ? "Save to also scan while Veloce is closed." : (bg.detail || "Scans run only while Veloce is open.");
+  }
   const keep = byId("keep-reports");
   if (document.activeElement !== keep) keep.value = schedule.keep_reports || 10;
   const mb = schedule.report_bytes ? schedule.report_bytes / 1048576 : 0;
   setText("keep-size", mb ? `about ${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB each, ${Math.round(mb * (schedule.keep_reports || 10))} MB in all` : "");
-  if (schedule.last_error) note += ` Last error: ${schedule.last_error}`;
+  if (schedule.last_error) note = `${note} Last error: ${schedule.last_error}`.trim();
   setText("schedule-note", note);
+  byId("schedule-note").classList.toggle("hidden", !note);
 }
 
 async function postSchedule(enabled, every, unit, message) {
@@ -492,7 +490,7 @@ function renderReport(result) {
   // Quantum-safe cryptography (AES, SHA-2, SHA-3, HMAC, key derivation) is
   // listed for a full inventory but never counted as risk or readiness.
   const safe = counts.quantum_safe || 0;
-  setText("pqc-detail", safe ? `Findings · ${safe} quantum-safe (AES, SHA-2, HMAC…) listed` : "Findings");
+  setText("pqc-detail", safe ? `Findings · ${safe} quantum-safe listed` : "Findings");
 
   const cbom = result.cbom || {};
   const sig = cbom.signature || {};
@@ -502,7 +500,7 @@ function renderReport(result) {
   const sigNote = byId("cbom-signature");
   sigNote.classList.toggle("hidden", !sig.signed && !sig.reason);
   sigNote.textContent = sig.signed
-    ? "Signed by this computer (keys kept by Windows): " +
+    ? "Signed: " +
       (sig.signers || []).map((s) => `${s.algorithm} key ${s.key_id}` + (s.valid === false ? " (INVALID)" : "")).join(" · ")
     : `Not signed: ${sig.reason || ""}`;
   const cbomBody = byId("cbom-body");
@@ -525,7 +523,7 @@ function renderReport(result) {
   blindSpots.forEach((item) => blind.append(noteItem(item.asset, item.limitation)));
 
   let excluded = result.excluded_report_findings ? ` · ${result.excluded_report_findings} in old reports or skipped folders not counted` : "";
-  if (result.mentions) excluded += ` · ${result.mentions} only mentioned in comments, docs, messages or test names, not counted`;
+  if (result.mentions) excluded += ` · ${result.mentions} mentions in comments or tests, not counted`;
   setText("findings-note", (result.findings_truncated ? `First ${result.findings_shown || result.findings.length} of ${result.counts.total}` : String(result.counts.total)) + excluded);
   const body = byId("findings-body");
   body.replaceChildren();
@@ -623,7 +621,7 @@ function renderEndpoints(tls) {
   if (!endpoints.length) {
     const empty = document.createElement("li");
     empty.className = "empty";
-    empty.textContent = "No endpoints yet. Add a host name, for example your company website.";
+    empty.textContent = "No endpoints yet.";
     list.append(empty);
   }
   endpoints.forEach((e) => {
@@ -663,6 +661,8 @@ function renderEndpoints(tls) {
     list.append(item);
   });
   byId("tls-checked").textContent = tls && tls.checked_unix ? `Last checked ${new Date(tls.checked_unix * 1000).toLocaleString()}` : "";
+  const pq = endpoints.filter((e) => e.ok && e.post_quantum).length;
+  setText("tls-note", endpoints.length ? `${endpoints.length} ${endpoints.length === 1 ? "server" : "servers"} · ${pq} with post-quantum key exchange` : "No endpoints");
   renderTlsTrust(tls);
 }
 
@@ -707,7 +707,7 @@ function renderTlsTrust(tls) {
   if (document.activeElement !== ca) ca.value = tls.ca_file || "";
   const tool = tls.pqc_tool || {};
   byId("tls-tool").textContent = tool.available
-    ? `Full TLS 1.3 check with OpenSSL ${tool.openssl}.`
+    ? `Using OpenSSL ${tool.openssl}.`
     : `Key exchange only: ${tool.reason || "OpenSSL 3.5 not available"}. Install OpenSSL 3.5 or later (or set VELOCE_OPENSSL) for the authentication, chain and policy check.`;
 }
 
@@ -917,6 +917,7 @@ async function initialize() {
 }
 
 document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", () => switchPage(item.dataset.page)));
+byId("docs-link").addEventListener("click", () => switchPage("docs"));
 // The dashboard keeps itself current; there is no refresh control.
 window.setInterval(() => {
   if (document.visibilityState === "visible" && byId("dashboard-page").classList.contains("active")) refreshFips();
@@ -1003,7 +1004,6 @@ function renderChanges(changes, result) {
   if (!changes) return;
   byId("changes-baseline").classList.toggle("hidden", !changes.baseline);
   byId("changes-body").classList.toggle("hidden", changes.baseline);
-  setText("changes-note", changes.baseline ? "Baseline" : `vs ${formatWhen(changes.previous_generated_unix)}`);
   if (changes.baseline) return;
   setText("changes-new", signed(changes.new_findings));
   setText("changes-resolved", String(changes.resolved_findings || 0));
@@ -1170,7 +1170,7 @@ function renderNetwork(network) {
     }
     byId("net-job-label").textContent = label;
     byId("net-job-progress").textContent = job.progress && job.progress !== "Listening" ? job.progress
-      : (job.kind === "capture" ? "Browse or use network apps now: their handshakes are recorded." : "");
+      : (job.kind === "capture" ? "Open sites or apps now." : "");
   }
   ["net-scan", "net-listen", "net-file-read"].forEach((id) => { byId(id).disabled = running; });
   byId("net-listen").disabled = running || !capture.live;
@@ -1287,7 +1287,7 @@ byId("net-own-save").addEventListener("click", async () => {
     const state = await api("/api/network/settings", {method: "POST", body: JSON.stringify({own: byId("net-own").value})});
     byId("net-own").value = state.settings.own;
     renderNetwork(state);
-    showToast("Your organization's domains and networks saved. Run Scan now to apply them to the report.", "success");
+    showToast("Saved. Run Scan now to apply.", "success");
   } catch (error) { showToast(error.message); }
 });
 byId("net-mode").addEventListener("change", (event) => showNetworkMode(event.target.value));
@@ -1321,7 +1321,7 @@ const DEST_LABELS = {lightrider: "Light Rider PQC platform", splunk: "Splunk", s
 let integrationsLoaded = false;
 let deliveryWasRunning = false;
 
-const MIGRATE_HINT = "Choose a destination, enter its details, then send.";
+const MIGRATE_HINT = "Choose a destination.";
 let integrationTargets = {};
 
 function destCard(target) { return document.querySelector(`.dest-card[data-target="${target}"]`); }
@@ -1484,7 +1484,7 @@ function toggleMigrate() {
   const body = byId("migrate-body");
   const open = body.classList.toggle("hidden") === false;
   byId("migrate-toggle").setAttribute("aria-expanded", String(open));
-  byId("migrate-toggle").textContent = open ? "Close" : "Migrate";
+  byId("migrate-toggle").textContent = open ? "Close" : "Export";
   if (open) body.scrollIntoView({behavior: "smooth", block: "nearest"});
 }
 

@@ -594,3 +594,24 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--lr-red);
 .net-site td small { display: inline; margin-left: 8px; font-weight: 400; }
 .net-site .net-caret { display: inline-block; width: 14px; color: var(--muted); }
 .net-child td:first-child { padding-left: 34px; }
+
+/* Documentation page */
+.docs-link { margin: 0 0 8px; }
+.docs { max-width: 860px; line-height: 1.6; }
+.docs h3 { margin: 26px 0 8px; }
+.docs h3:first-child { margin-top: 0; }
+.docs p, .docs li, .docs dd { color: var(--ink); font-size: 14px; }
+.docs p { margin: 0 0 10px; }
+.docs ol, .docs ul { margin: 0 0 10px; padding-left: 22px; }
+.docs li { margin: 4px 0; }
+.docs-terms { display: grid; grid-template-columns: 200px 1fr; gap: 8px 18px; margin: 0 0 10px; }
+.docs-terms dt { font-weight: 600; font-size: 14px; }
+.docs-terms dd { margin: 0; }
+.docs-table { margin: 0 0 10px; }
+.docs-table td:first-child { white-space: nowrap; font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 13px; }
+/* A folded panel: intro line and its button on one row */
+.fold-intro { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 12px 0 0; }
+.fold-intro .field-note { margin: 0; }
+/* Folded panels are the same height whether open or closed */
+.fold.network-panel, .fold.endpoints-panel { padding-bottom: 10px; }
+.fold:not([open]) > summary { padding-bottom: 14px; }

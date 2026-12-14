@@ -12,7 +12,7 @@ Everything below lives on the **qSearch** page of Veloce Desktop.
 | **Reports kept** (in Scan schedule) | How many dated report folders to keep (2 to 500, default 10), with the size of the latest report and the total. |
 | **Network discovery** (near the bottom) | Choose **Listen to network traffic** or **Scan a network range** from the Discovery list; each shows its own form and its own results. See below. |
 | **External endpoints (TLS)** (at the bottom of the page) | Checks whether listed servers agree to post-quantum key exchange; see below. |
-| **Migrate CBOM** (below All findings) | Sends the scan to the Light Rider PQC platform, Splunk, Microsoft Sentinel, SonarQube, Cloudflare R2, or an AQtive Guard / CBOM file. Choose one **Destination** from the list to see its settings, **Test** and **After every scan**; the send button (for example **Send to Splunk**) sends now. The list marks destinations that are set up, and the line beside it names those sent to after every scan. |
+| **Migrate CBOM** (below All findings) | Sends the scan to the Light Rider PQC platform, Splunk, Microsoft Sentinel, SonarQube, Cloudflare R2, or a CBOM file. Choose one **Destination** from the list to see its settings, **Test** and **After every scan**; the send button (for example **Send to Splunk**) sends now. The list marks destinations that are set up, and the line beside it names those sent to after every scan. |
 
 ## What is in a report folder
 
@@ -107,7 +107,7 @@ Veloce looks for OpenSSL in this order: `VELOCE_OPENSSL` (full path to `openssl`
 | **Splunk** | HTTP Event Collector events: `veloce:qsearch:scan`, `:asset`, `:finding`, `:change` | HEC URL and token. `integrations/splunk/searches.spl` has searches for readiness over time and new-crypto alerts. |
 | **Microsoft Sentinel** | Rows in table `VeloceQSearch_CL` (Logs Ingestion API; Azure and Azure Government) | Run `integrations/sentinel/setup-sentinel.ps1` and enter what it prints. `queries.kql` has workbook and analytics-rule queries. |
 | **SonarQube** | `veloce-sonar-issues.json` in the project folder: one SECURITY issue per quantum-vulnerable finding, on its file and line | Scan the project with `sonar-scanner -Dsonar.externalIssuesReportPaths=veloce-sonar-issues.json`. The project folder must be in the scan scope. |
-| **AQtive Guard / CBOM file** | `veloce-cbom-<computer>-<UTC time>.cdx.json` in the export folder (default `Veloce Reports\CBOM exports`) | Upload in AQtive Guard: Data sources → CBOM. |
+| **CBOM file** | `veloce-cbom-<computer>-<UTC time>.cdx.json` in the export folder (default `Veloce Reports\CBOM exports`) | Import into a CBOM tool. (AQtive Guard import has not been tested end to end.) |
 | **Cloudflare R2** | `<folder>/<computer>/<UTC time>/cbom.cdx.json` and `summary.json`, plus `<folder>/<computer>/latest/cbom.cdx.json` | Account ID, bucket, and an R2 API token with Object Read & Write on the bucket (access key ID and secret). Any S3-compatible storage works with **S3 endpoint** instead of the account ID. Free local test: `docker compose -f integrations/local/docker-compose.r2-local.yml up -d`, endpoint `http://localhost:8333`, bucket `veloce-cboms`, keys `veloce-local` / `veloce-local-secret`. |
 
 **How much is sent:**
