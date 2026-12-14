@@ -169,7 +169,9 @@ def test_findings_report_key_length_and_discovery_type(scan):
     certs = {f["certificate"]["subject"]: f for f in doc["findings"]
              if f["certificate"]}
     assert certs["CN=gate-test"]["key_length_bits"] == 2048
-    assert certs["CN=gate-test"]["algorithm"] == "RSA"
+    # Named with the key size, like a key file (qSearch 1.6.0)
+    assert certs["CN=gate-test"]["algorithm"] == "RSA-2048"
+    assert certs["CN=gate-ec, O=Gate"]["algorithm"] == "ECDSA/ECDH P-384"
     assert certs["CN=gate-ec, O=Gate"]["key_length_bits"] == 384
     assert certs["CN=gate-ec, O=Gate"]["certificate"]["curve"] == "secp384r1"
     assert {f["discovery_type"] for f in doc["findings"]} == {"file system"}
@@ -224,10 +226,10 @@ def test_inventory_fills_the_items_an_automated_tool_can_collect(scan, tree):
     assert by[("legacy.c", "RSA")]["service_provided"] == f"{KEYS}; {SIGNATURES}"
     assert by[("legacy.c", "DH")]["service_provided"] == KEYS
     assert by[("legacy.c", "ECDSA")]["service_provided"] == SIGNATURES
-    cert = by[("server.pem", "RSA")]
+    cert = by[("server.pem", "RSA-2048")]
     assert cert["key_length_bits"] == 2048 and cert["service_provided"] == SIGNATURES
     assert cert["certificate"]["subject"] == "CN=gate-test"
-    assert by[("ec.crt", "EC (ECDSA/ECDH)")]["key_length_bits"] == 384
+    assert by[("ec.crt", "ECDSA/ECDH P-384")]["key_length_bits"] == 384
     assert by[("tls.conf", "ECDSA/ECDH P-256")]["key_length_bits"] == 256
     assert all(e["appendix_b_algorithm"] for e in entries)
     assert all(e["operating_system"] == os_item["value"] for e in entries)
@@ -242,7 +244,7 @@ def test_inventory_fills_the_items_an_automated_tool_can_collect(scan, tree):
     rows = list(csv.reader(open(scan / "m2302-inventory.csv")))
     assert rows[0] == CSV_HEADERS and len(rows) == len(entries) + 1
     record = dict(zip(rows[0], next(r for r in rows[1:] if r[13].endswith("server.pem"))))
-    assert record["Item 4: Algorithm"] == "RSA"
+    assert record["Item 4: Algorithm"] == "RSA-2048"
     assert record["Item 4: Key length (bits)"] == "2048"
     assert record["Item 1: FISMA system identifier"] == ""
 

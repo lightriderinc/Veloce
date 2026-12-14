@@ -677,7 +677,10 @@ def test_each_scan_checks_the_external_endpoints(desktop, project):
     checked = json.loads((report / "tls-check.json").read_text())["results"]
     assert [r.get("post_quantum") for r in checked] == [True, False, None]
     summary = (report / "scan-summary.txt").read_text()
-    assert f"localhost:{pq.port}: READY" in summary and f"localhost:{old.port}: NOT READY" in summary
+    # The fake servers send no certificate the check can read, so a post-quantum
+    # key exchange alone is not reported as READY.
+    assert f"localhost:{pq.port}: KEY EXCHANGE READY (authentication not checked)" in summary
+    assert f"localhost:{old.port}: NOT READY" in summary
     assert "127.0.0.1:1: not checked" in summary
     findings = json.loads((report / "findings.json").read_text())["findings"]
     tls = [f for f in findings if f["collector"] == "external-tls"]

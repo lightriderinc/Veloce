@@ -245,7 +245,7 @@ async function toggleMixin() {
 
 function classificationClass(value) {
   if (value === "quantum-vulnerable") return "vulnerable";
-  if (value === "pqc-ready") return "ready";
+  if (value === "pqc-ready" || value === "quantum-safe") return "ready";
   return "context";
 }
 
@@ -489,6 +489,10 @@ function renderReport(result) {
   setText("p1-count", priorities.P1 || 0);
   setText("priority-detail", `P2: ${priorities.P2 || 0} · P3: ${priorities.P3 || 0}`);
   setText("pqc-count", counts.pqc_ready || 0);
+  // Quantum-safe cryptography (AES, SHA-2, SHA-3, HMAC, key derivation) is
+  // listed for a full inventory but never counted as risk or readiness.
+  const safe = counts.quantum_safe || 0;
+  setText("pqc-detail", safe ? `Findings · ${safe} quantum-safe (AES, SHA-2, HMAC…) listed` : "Findings");
 
   const cbom = result.cbom || {};
   const sig = cbom.signature || {};
@@ -521,7 +525,7 @@ function renderReport(result) {
   blindSpots.forEach((item) => blind.append(noteItem(item.asset, item.limitation)));
 
   let excluded = result.excluded_report_findings ? ` · ${result.excluded_report_findings} in old reports or skipped folders not counted` : "";
-  if (result.mentions) excluded += ` · ${result.mentions} only mentioned in comments or docs, not counted`;
+  if (result.mentions) excluded += ` · ${result.mentions} only mentioned in comments, docs, messages or test names, not counted`;
   setText("findings-note", (result.findings_truncated ? `First ${result.findings_shown || result.findings.length} of ${result.counts.total}` : String(result.counts.total)) + excluded);
   const body = byId("findings-body");
   body.replaceChildren();
@@ -546,11 +550,12 @@ async function refreshOverview() {
                     overview.result && overview.result.skipped);
       renderSchedule(overview.schedule);
       renderEndpoints(overview.tls);
+      const networkBusy = renderNetwork(overview.network);
       renderDiscovery(overview.discovery, overview.result, overview.qsearch_available);
       renderReport(overview.result);
       renderChanges(overview.result && overview.result.changes, overview.result);
       const sending = renderIntegrations(overview.integrations);
-      if (overview.discovery.state === "running" || sending) delay = 1500;
+      if (overview.discovery.state === "running" || sending || networkBusy) delay = 1500;
     } else {
       lastReportStamp = null;
     }
@@ -634,7 +639,8 @@ function renderEndpoints(tls) {
       // With the full check, this chip covers the key exchange only; the
       // authentication and policy result sit beside it.
       state.classList.add("good");
-      state.textContent = e.pqc_tls && e.pqc_tls.available ? "Post-quantum key exchange" : "Post-quantum ready";
+      // Never "ready" on the key exchange alone: authentication is shown separately.
+      state.textContent = "Post-quantum key exchange";
       detail.textContent = [e.tls_version, e.group, e.certificate_key && `certificate ${e.certificate_key}`].filter(Boolean).join(" · ");
     } else {
       state.classList.add("bad"); state.textContent = "Quantum-vulnerable";
@@ -713,6 +719,14 @@ async function saveTlsTrust() {
   } catch (error) {
     showToast(error.message);
   }
+}
+
+// A destination's message is text; never show "[object Object]".
+function detailText(detail) {
+  if (detail == null) return "";
+  if (typeof detail === "string") return detail;
+  if (typeof detail === "object") return detail.message || detail.error || JSON.stringify(detail);
+  return String(detail);
 }
 
 async function changeEndpoint(action, endpoint) {
@@ -1044,12 +1058,305 @@ function renderChanges(changes, result) {
   });
 }
 
+// --------------------------------------------------- network discovery
+let networkLoaded = false;
+let networkWasRunning = false;
+
+const PQ_TLS_GROUPS = new Set(["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM512", "MLKEM768", "MLKEM1024", "X25519Kyber768Draft00"]);
+const PQ_SSH_KEX = new Set(["mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"]);
+
+function netCell(text, small) {
+  const td = document.createElement("td");
+  td.textContent = text;
+  if (small) { const s = document.createElement("small"); s.textContent = small; td.append(s); }
+  return td;
+}
+
+function statusCell(kexPq, authPq) {
+  const td = document.createElement("td");
+  const chip = document.createElement("span");
+  chip.className = "flow-state";
+  if (kexPq && authPq) { chip.classList.add("good"); chip.textContent = "Post-quantum"; }
+  else if (kexPq && authPq === false) { chip.classList.add("warn"); chip.textContent = "Key exchange only"; }
+  else if (kexPq) { chip.classList.add("good"); chip.textContent = "Post-quantum key exchange"; }
+  else { chip.classList.add("bad"); chip.textContent = "Quantum-vulnerable"; }
+  td.append(chip);
+  return td;
+}
+
+let lastNetwork = null;
+const networkOpenSites = new Set();
+
+function networkMode() { return byId("net-mode").value; }
+
+// One kind of discovery at a time: the dropdown shows its form and only its results.
+function showNetworkMode(mode) {
+  document.querySelectorAll("[data-net-mode]").forEach((box) => box.classList.toggle("hidden", box.dataset.netMode !== mode));
+  try { localStorage.setItem("veloce.networkMode", mode); } catch (error) { /* storage unavailable */ }
+  if (lastNetwork) renderNetwork(lastNetwork);
+}
+
+function networkRows(network, mode) {
+  const rows = [];
+  const range = mode === "range" ? network.range : null;
+  ((range && range.services) || []).filter((r) => r.ok).forEach((r) => {
+    if (r.protocol === "tls") {
+      const key = r.certificate_key || "";
+      rows.push({server: r.endpoint, sub: r.certificate_subject || "", protocol: r.tls_version || "TLS",
+                 kex: r.group || "classical", auth: key ? `certificate ${key}` : "not read",
+                 kexPq: Boolean(r.post_quantum), authPq: key ? key.startsWith("ML-DSA") : null, seen: "Range scan"});
+    } else if (r.protocol === "ssh") {
+      rows.push({server: r.endpoint, sub: r.banner || "", protocol: "SSH",
+                 kex: r.agreed_kex || (r.kex || [])[0] || "unknown",
+                 auth: (r.host_keys || []).slice(0, 3).join(", ") || "unknown",
+                 kexPq: Boolean(r.post_quantum), authPq: (r.host_keys || []).length ? false : null, seen: "Range scan"});
+    }
+  });
+  const traffic = mode === "traffic" ? network.traffic : null;
+  ((traffic && traffic.servers) || []).forEach((sv) => {
+    const where = `${sv.server_ip.includes(":") ? `[${sv.server_ip}]` : sv.server_ip}:${sv.port}`;
+    const agreed = Object.entries(sv.agreed || {});
+    const kexText = agreed.map(([k, n]) => (agreed.length > 1 ? `${k} ×${n}` : k)).join(", ") || "not seen";
+    const seen = `${sv.connections} connection${sv.connections === 1 ? "" : "s"}` + (sv.clients > 1 ? `, ${sv.clients} clients` : "");
+    if (sv.protocol === "tls") {
+      const pq = agreed.length > 0 && agreed.every(([k]) => PQ_TLS_GROUPS.has(k));
+      const cert = sv.certificate && sv.certificate.key;
+      rows.push({server: sv.name || where, sub: sv.name ? where : "", protocol: (sv.versions || []).join(", ") || "TLS",
+                 kex: kexText, auth: cert ? `certificate ${cert}` : "certificate encrypted (TLS 1.3)",
+                 kexPq: pq, authPq: cert ? cert.startsWith("ML-DSA") : null, seen,
+                 site: sv.site || sv.name || where, yours: Boolean(sv.yours), connections: sv.connections});
+    } else {
+      const pq = agreed.length > 0 && agreed.every(([k]) => PQ_SSH_KEX.has(k));
+      const hk = Object.keys(sv.host_key || {});
+      rows.push({server: where, sub: sv.banner || "", protocol: "SSH", kex: kexText,
+                 auth: hk.join(", ") || "not seen", kexPq: pq, authPq: hk.length ? false : null, seen,
+                 site: sv.site || sv.server_ip, yours: Boolean(sv.yours), connections: sv.connections});
+    }
+  });
+  return rows;
+}
+
+function renderNetwork(network) {
+  if (!network) return false;
+  lastNetwork = network;
+  const mode = networkMode();
+  const settings = network.settings || {};
+  if (!networkLoaded) {
+    byId("net-targets").value = settings.targets || "";
+    byId("net-ports").value = settings.ports || "";
+    byId("net-with-scan").checked = Boolean(settings.with_scan);
+    byId("net-own").value = settings.own || "";
+    const select = byId("net-seconds");
+    select.innerHTML = "";
+    (network.capture_seconds || [30, 60, 120, 300]).forEach((secs) => {
+      const option = document.createElement("option");
+      option.value = String(secs);
+      option.textContent = secs < 60 ? `${secs} seconds` : `${secs / 60} minute${secs === 60 ? "" : "s"}`;
+      if (secs === 60) option.selected = true;
+      select.append(option);
+    });
+    networkLoaded = true;
+  }
+  const capture = network.capture || {};
+  byId("net-capture-note").textContent = capture.live ? `Uses ${capture.tool}. ${capture.note}` : capture.note || "";
+  const job = network.job || {};
+  const running = job.state === "running";
+  byId("net-job").classList.toggle("hidden", !running);
+  if (running) {
+    let label = job.label || "Working";
+    if (job.kind === "capture" && job.ends_unix) {
+      const left = Math.max(0, job.ends_unix - Math.floor(Date.now() / 1000));
+      if (job.progress === "Listening") label += left ? ` · ${left} s left` : " · finishing";
+    }
+    byId("net-job-label").textContent = label;
+    byId("net-job-progress").textContent = job.progress && job.progress !== "Listening" ? job.progress
+      : (job.kind === "capture" ? "Browse or use network apps now: their handshakes are recorded." : "");
+  }
+  ["net-scan", "net-listen", "net-file-read"].forEach((id) => { byId(id).disabled = running; });
+  byId("net-listen").disabled = running || !capture.live;
+  if (running && job.kind) {
+    const want = job.kind === "range" ? "range" : "traffic";
+    if (networkMode() !== want) { byId("net-mode").value = want; showNetworkMode(want); }
+  }
+  if (networkWasRunning && !running && job.state) {
+    if (job.error) showToast(job.error);
+    else showToast(job.stopped ? "Stopped. The results so far are shown." : "Network discovery finished. Run Scan now to add it to the report.", job.stopped ? "info" : "success");
+  }
+  networkWasRunning = running;
+
+  const rows = networkRows(network, mode);
+  const body = byId("net-body");
+  body.innerHTML = "";
+  const rowEl = (r, child) => {
+    const tr = document.createElement("tr");
+    if (child) tr.className = "net-child";
+    tr.append(netCell(r.server, r.sub), netCell(r.protocol), netCell(r.kex), netCell(r.auth), statusCell(r.kexPq, r.authPq), netCell(r.seen));
+    return tr;
+  };
+  if (mode === "traffic") {
+    // Grouped by site (registrable domain, Public Suffix List): yours first,
+    // then external sites, each opened with a click.
+    const sites = new Map();
+    rows.forEach((r) => { if (!sites.has(r.site)) sites.set(r.site, []); sites.get(r.site).push(r); });
+    const ordered = [...sites.entries()].sort((a, b) =>
+      (b[1].some((r) => r.yours) - a[1].some((r) => r.yours))
+      || (b[1].reduce((n, r) => n + (r.connections || 0), 0) - a[1].reduce((n, r) => n + (r.connections || 0), 0))
+      || a[0].localeCompare(b[0]));
+    ordered.forEach(([site, list]) => {
+      const yours = list.some((r) => r.yours);
+      const open = networkOpenSites.has(site) || (yours && !networkOpenSites.has(`-${site}`));
+      const allPq = list.every((r) => r.kexPq), nonePq = !list.some((r) => r.kexPq);
+      const head = document.createElement("tr");
+      head.className = "net-site";
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      const caret = document.createElement("span"); caret.className = "net-caret"; caret.textContent = open ? "▾" : "▸";
+      const label = document.createElement("span"); label.textContent = site;
+      const meta = document.createElement("small");
+      meta.textContent = `${yours ? "yours, counted" : "external, listed only"} · ${list.length} server${list.length === 1 ? "" : "s"} · ` +
+        (allPq ? "all post-quantum key exchange" : nonePq ? "all quantum-vulnerable" : "mixed");
+      td.append(caret, label, meta);
+      head.append(td);
+      head.addEventListener("click", () => {
+        if (open) { networkOpenSites.delete(site); networkOpenSites.add(`-${site}`); }
+        else { networkOpenSites.add(site); networkOpenSites.delete(`-${site}`); }
+        renderNetwork(lastNetwork);
+      });
+      body.append(head);
+      if (open) list.forEach((r) => body.append(rowEl(r, true)));
+    });
+  } else {
+    rows.forEach((r) => body.append(rowEl(r, false)));
+  }
+  const parts = [];
+  if (mode === "range" && network.range) {
+    const r = network.range;
+    const ok = (r.services || []).filter((x) => x.ok);
+    parts.push(`Range scan ${formatWhen(r.finished_unix)}: ${r.addresses} address${r.addresses === 1 ? "" : "es"} × ${(r.ports || []).length} ports, ` +
+               `${ok.filter((x) => x.protocol === "tls").length} TLS and ${ok.filter((x) => x.protocol === "ssh").length} SSH services${r.stopped ? " (stopped early)" : ""}.`);
+  }
+  if (mode === "traffic" && network.traffic) {
+    const t = network.traffic;
+    parts.push(`Traffic (${t.source}${t.seconds ? `, ${t.seconds} s` : ""}, ${formatWhen(t.captured_unix)}): ` +
+               `${(t.packets || 0).toLocaleString()} packets, ${t.connections} TLS, QUIC or SSH handshakes, ${(t.servers || []).length} servers ` +
+               `on ${new Set((t.servers || []).map((s) => s.site)).size} sites: ` +
+               `${new Set((t.servers || []).filter((s) => s.yours).map((s) => s.site)).size} yours (counted), the rest external (listed only).`);
+    const d = t.diagnostics || {};
+    if (t.note && (!t.connections || d.truncated)) parts.push(t.note);
+  }
+  byId("net-summary").textContent = parts.join(" ");
+  const clients = byId("net-clients");
+  clients.innerHTML = "";
+  ((mode === "traffic" && network.traffic && network.traffic.classical_clients) || []).slice(0, 10).forEach((c) => {
+    const li = document.createElement("li");
+    const title = document.createElement("span"); title.className = "note-title";
+    title.textContent = `Client ${c.client_ip} offered only classical groups (${(c.groups || []).join(", ") || "none listed"}) in ${c.classical_only} of ${c.connections} TLS connections`;
+    const sub = document.createElement("span"); sub.className = "field-note"; sub.textContent = (c.names || []).slice(0, 3).join(", ");
+    li.append(title, sub);
+    clients.append(li);
+  });
+  const has = Boolean(mode === "range" ? network.range : network.traffic);
+  byId("net-results").classList.toggle("hidden", !has);
+  byId("net-results-title").textContent = mode === "range" ? "Found by the range scan" : "Seen in network traffic";
+  byId("net-clear-range").classList.toggle("hidden", mode !== "range" || !network.range);
+  byId("net-clear-traffic").classList.toggle("hidden", mode !== "traffic" || !network.traffic);
+  const pq = rows.filter((r) => r.kexPq).length;
+  const siteCount = new Set(rows.map((r) => r.site)).size;
+  byId("network-note").textContent = has ? (mode === "traffic"
+      ? `${siteCount} site${siteCount === 1 ? "" : "s"} · ${rows.length} servers · ${pq} with post-quantum key exchange`
+      : `${rows.length} server${rows.length === 1 ? "" : "s"} · ${pq} with post-quantum key exchange`)
+    : (mode === "range" ? "No range scan yet" : "Not listened yet");
+  return running;
+}
+
+async function saveNetwork(quiet = false) {
+  const state = await api("/api/network/settings", {method: "POST", body: JSON.stringify({
+    targets: byId("net-targets").value, ports: byId("net-ports").value, with_scan: byId("net-with-scan").checked})});
+  byId("net-ports").value = state.settings.ports;
+  if (!quiet) showToast("Network range saved.", "success");
+  return state;
+}
+
+async function networkAction(work) {
+  try { renderNetwork(await work()); networkWasRunning = true; } catch (error) { showToast(error.message); }
+  await refreshOverview();
+}
+
+byId("net-own-save").addEventListener("click", async () => {
+  try {
+    const state = await api("/api/network/settings", {method: "POST", body: JSON.stringify({own: byId("net-own").value})});
+    byId("net-own").value = state.settings.own;
+    renderNetwork(state);
+    showToast("Your organization's domains and networks saved. Run Scan now to apply them to the report.", "success");
+  } catch (error) { showToast(error.message); }
+});
+byId("net-mode").addEventListener("change", (event) => showNetworkMode(event.target.value));
+try {
+  const remembered = localStorage.getItem("veloce.networkMode");
+  if (remembered === "range" || remembered === "traffic") { byId("net-mode").value = remembered; showNetworkMode(remembered); }
+} catch (error) { /* storage unavailable */ }
+byId("net-save").addEventListener("click", () => saveNetwork().catch((error) => showToast(error.message)));
+byId("net-scan").addEventListener("click", () => networkAction(async () => {
+  await saveNetwork(true);
+  return api("/api/network/scan", {method: "POST", body: "{}"});
+}));
+byId("net-listen").addEventListener("click", () => networkAction(() =>
+  api("/api/network/capture", {method: "POST", body: JSON.stringify({seconds: Number(byId("net-seconds").value)})})));
+byId("net-file-choose").addEventListener("click", async () => {
+  try {
+    const result = await api("/api/network/select-file", {method: "POST", body: "{}"});
+    if (result.path) byId("net-file").value = result.path;
+  } catch (error) { showToast(error.message); }
+});
+byId("net-file-read").addEventListener("click", () => networkAction(() =>
+  api("/api/network/analyze", {method: "POST", body: JSON.stringify({path: byId("net-file").value})})));
+byId("net-stop").addEventListener("click", () => networkAction(() => api("/api/network/stop", {method: "POST", body: "{}"})));
+["range", "traffic"].forEach((which) => byId(`net-clear-${which}`).addEventListener("click", async () => {
+  try { renderNetwork(await api("/api/network/clear", {method: "POST", body: JSON.stringify({which})})); }
+  catch (error) { showToast(error.message); }
+}));
+
 // ------------------------------------------------------------ migrate
 const DEST_LABELS = {lightrider: "Light Rider PQC platform", splunk: "Splunk", sentinel: "Microsoft Sentinel", sonarqube: "SonarQube", cbom: "CBOM file", r2: "Cloudflare R2"};
 let integrationsLoaded = false;
 let deliveryWasRunning = false;
 
+const MIGRATE_HINT = "Choose a destination, enter its details, then send.";
+let integrationTargets = {};
+
 function destCard(target) { return document.querySelector(`.dest-card[data-target="${target}"]`); }
+function chosenTarget() { return byId("migrate-target").value; }
+
+// One destination at a time: the dropdown shows that destination's details.
+function showDest(target) {
+  document.querySelectorAll(".dest-card").forEach((card) => card.classList.toggle("hidden", card.dataset.target !== target));
+  try { if (target) localStorage.setItem("veloce.migrateTarget", target); } catch (error) { /* storage unavailable */ }
+  updateSendButton();
+}
+
+function updateSendButton(running = deliveryWasRunning) {
+  const target = chosenTarget();
+  const button = byId("migrate-send");
+  button.disabled = running || !target;
+  const action = target === "cbom" ? "Save the CBOM file" : target ? `Send to ${DEST_LABELS[target]}` : "Send";
+  button.textContent = running ? "Sending…" : action;
+}
+
+// The dropdown names say which destinations are set up, and the note under it
+// which ones are sent to automatically after every scan.
+function renderDestPicker() {
+  const select = byId("migrate-target");
+  [...select.options].forEach((option) => {
+    if (!option.value) return;
+    const info = integrationTargets[option.value] || {};
+    if (!option.dataset.name) option.dataset.name = option.textContent;
+    option.textContent = option.dataset.name + (info.configured ? " · set up" : "");
+  });
+  const auto = Object.entries(integrationTargets)
+    .filter(([, info]) => info.configured && (info.settings || {}).auto)
+    .map(([target]) => DEST_LABELS[target]);
+  byId("migrate-auto").textContent = auto.length ? `Sent after every scan: ${auto.join(", ")}` : "";
+}
 
 function fillDestCard(card, info) {
   const values = info.settings || {};
@@ -1094,19 +1401,20 @@ function renderIntegrations(integrations) {
     if (!integrationsLoaded || !card.dataset.dirty) fillDestCard(card, info);
     renderDestState(card, info);
   });
+  integrationTargets = integrations.targets || {};
+  renderDestPicker();
   integrationsLoaded = true;
   const job = integrations.job || {};
   const running = job.state === "running";
-  byId("migrate-send").disabled = running || !document.querySelector(".dest-select:checked");
-  byId("migrate-send").textContent = running ? "Sending…" : "Send to selected";
+  updateSendButton(running);
   if (running) {
     setText("migrate-status", `Sending to ${(job.targets || []).map((t) => DEST_LABELS[t]).join(", ")}…`);
   } else if (deliveryWasRunning && job.state) {
     const failed = (job.results || []).filter((r) => !r.ok);
     if (job.error) showToast(job.error);
-    else if (failed.length) showToast(`${failed.map((r) => DEST_LABELS[r.target]).join(", ")}: ${failed[0].detail}`);
+    else if (failed.length) showToast(`${failed.map((r) => DEST_LABELS[r.target]).join(", ")}: ${detailText(failed[0].detail)}`);
     else showToast(`Sent to ${(job.results || []).map((r) => DEST_LABELS[r.target]).join(", ")}.`, "success");
-    setText("migrate-status", "Choose one or more destinations, then send.");
+    setText("migrate-status", MIGRATE_HINT);
   }
   deliveryWasRunning = running;
   return running;
@@ -1137,7 +1445,7 @@ async function testDest(card) {
   try {
     if (card.dataset.dirty) await saveDest(card, true);
     const result = await api("/api/integrations/test", {method: "POST", body: JSON.stringify({target: card.dataset.target})});
-    showToast(`${DEST_LABELS[card.dataset.target]}: ${result.detail}`, result.ok ? "success" : "error");
+    showToast(`${DEST_LABELS[card.dataset.target]}: ${detailText(result.detail)}`, result.ok ? "success" : "error");
   } catch (error) {
     showToast(error.message);
   } finally {
@@ -1146,8 +1454,9 @@ async function testDest(card) {
 }
 
 async function sendSelected() {
-  const cards = [...document.querySelectorAll(".dest-card")].filter((c) => c.querySelector(".dest-select").checked);
-  if (!cards.length) { showToast("Choose at least one destination."); return; }
+  const target = chosenTarget();
+  if (!target) { showToast("Choose a destination first."); return; }
+  const cards = [destCard(target)];
   byId("migrate-send").disabled = true;
   try {
     for (const card of cards) if (card.dataset.dirty) await saveDest(card, true);
@@ -1183,10 +1492,6 @@ document.querySelectorAll(".dest-card").forEach((card) => {
   const secret = card.querySelector("[data-secret]");
   if (secret) secret.dataset.placeholder = secret.placeholder;
   card.querySelectorAll("input, select").forEach((input) => {
-    if (input.classList.contains("dest-select")) {
-      input.addEventListener("change", () => { byId("migrate-send").disabled = !document.querySelector(".dest-select:checked"); });
-      return;
-    }
     input.addEventListener("input", () => { card.dataset.dirty = "1"; });
     input.addEventListener("change", () => { card.dataset.dirty = "1"; });
   });
@@ -1200,6 +1505,11 @@ document.querySelectorAll(".dest-card").forEach((card) => {
   }));
 });
 byId("migrate-toggle").addEventListener("click", toggleMigrate);
+byId("migrate-target").addEventListener("change", (event) => showDest(event.target.value));
+try {
+  const remembered = localStorage.getItem("veloce.migrateTarget");
+  if (remembered && destCard(remembered)) { byId("migrate-target").value = remembered; showDest(remembered); }
+} catch (error) { /* storage unavailable */ }
 byId("migrate-send").addEventListener("click", sendSelected);
 byId("stop-scan").addEventListener("click", async () => {
   byId("stop-scan").disabled = true;

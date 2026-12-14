@@ -33,7 +33,7 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 try:  # imported as desktop.veloce_desktop (tests) ...
@@ -45,7 +45,7 @@ try:  # imported as desktop.veloce_desktop (tests) ...
     from .veloce_connect.ostask import LEGACY_INTERVALS, MAX_REPEAT, OsScheduler, TaskStatus
     from .veloce_connect.records import build_records
     from .veloce_connect.secrets import SecretStore, resolve as resolve_secret
-    from .veloce_connect import pqctls, signing, tlsprobe
+    from .veloce_connect import netcapture, netscan, pqctls, publicsuffix, signing, tlsprobe
     from .veloce_connect.sinks.cbom_file import CbomFileSink
     from .veloce_connect.sinks.lightrider import DEFAULT_URL as LIGHTRIDER_URL, LightriderPlatformSink
     from .veloce_connect.sinks.r2 import R2Sink
@@ -61,7 +61,7 @@ except ImportError:  # ... or run as a script / PyInstaller entry point
     from veloce_connect.ostask import LEGACY_INTERVALS, MAX_REPEAT, OsScheduler, TaskStatus
     from veloce_connect.records import build_records
     from veloce_connect.secrets import SecretStore, resolve as resolve_secret
-    from veloce_connect import pqctls, signing, tlsprobe
+    from veloce_connect import netcapture, netscan, pqctls, publicsuffix, signing, tlsprobe
     from veloce_connect.sinks.cbom_file import CbomFileSink
     from veloce_connect.sinks.lightrider import DEFAULT_URL as LIGHTRIDER_URL, LightriderPlatformSink
     from veloce_connect.sinks.r2 import R2Sink
@@ -113,7 +113,8 @@ TREND_POINTS = 30
 MAX_UI_CHANGES = 50
 SCAN_LOCK_MAX_AGE = 6 * 3600
 EXTRA_REPORT_FILES = ("scan-summary.txt", "changes.json", "cbom.qsearch.cdx.json", "tls-check.json",
-                      "signature-check.json")
+                      "network-discovery.json", "signature-check.json")
+NETWORK_CAPTURE_SECONDS = (30, 60, 120, 300)
 TRIGGER_LABELS = {
     "scheduled": "schedule (background task)", "schedule": "schedule (Veloce open)",
     "first": "first scan",
@@ -843,19 +844,119 @@ def _append_findings(path: Path, extra: List[Dict[str, Any]]) -> None:
     path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def _tls_auth_post_quantum(r: Dict[str, Any]) -> Optional[bool]:
+    """Whether the server proves who it is with a post-quantum signature:
+    True or False when known, None when it was not checked."""
+    handshake = (r.get("pqc_tls") or {}).get("handshake") or {}
+    if handshake.get("connected") and handshake.get("auth_post_quantum") is not None:
+        return bool(handshake["auth_post_quantum"])
+    key = str(r.get("certificate_key") or "")
+    if key.startswith(("RSA", "EC", "DSA", "Ed")):
+        return False  # a classical certificate key cannot sign post-quantum
+    return None
+
+
 def tls_summary_text(results: Sequence[Dict[str, Any]]) -> str:
+    """The TLS lines of scan-summary.txt. READY only when both the key
+    exchange and the server's signature are post-quantum, so a server with
+    ML-KEM but a classical certificate is never reported as ready."""
     if not results:
         return ""
-    lines = ["", "External TLS check (post-quantum key exchange)"]
+    lines = ["", "External TLS check (post-quantum key exchange and authentication)"]
     for r in results:
         if not r.get("ok"):
             lines.append(f"  {r['endpoint']}: not checked ({r.get('error')})")
-        elif r.get("post_quantum"):
-            lines.append(f"  {r['endpoint']}: READY - {r['tls_version']}, {r['group']}")
+            continue
+        kex_pq = bool(r.get("post_quantum"))
+        auth_pq = _tls_auth_post_quantum(r)
+        if kex_pq and auth_pq:
+            verdict = "READY"
+        elif kex_pq and auth_pq is False:
+            verdict = "PARTLY READY (key exchange only)"
+        elif kex_pq:
+            verdict = "KEY EXCHANGE READY (authentication not checked)"
         else:
-            lines.append(f"  {r['endpoint']}: NOT READY - {r.get('tls_version')}, "
-                         f"{r.get('group') or 'classical key exchange'}")
+            verdict = "NOT READY"
+        pqc = r.get("pqc_tls") or {}
+        handshake = pqc.get("handshake") or {}
+        parts = [str(r.get("tls_version") or "TLS"),
+                 f"key exchange {r.get('group') or 'classical'} "
+                 f"({'post-quantum' if kex_pq else 'classical'})"]
+        signature = handshake.get("signature") if handshake.get("connected") else None
+        if signature:
+            parts.append(f"signs with {signature} ({'post-quantum' if auth_pq else 'classical'})")
+        elif r.get("certificate_key"):
+            parts.append(f"certificate key {r['certificate_key']}")
+        if handshake.get("connected") and handshake.get("verified") is not None:
+            parts.append("chain trusted" if handshake["verified"] else
+                         f"chain not trusted ({handshake.get('verify_message') or 'not verified'})")
+        policy = pqc.get("policy") or {}
+        if "pass" in policy:
+            parts.append(f"{pqc.get('profile') or 'policy'}: {'pass' if policy['pass'] else 'fail'}")
+        lines.append(f"  {r['endpoint']}: {verdict} - " + ", ".join(parts))
     return "\n".join(lines) + "\n"
+
+
+def network_summary_text(network: Dict[str, Any]) -> str:
+    """The network discovery lines of scan-summary.txt."""
+    lines: List[str] = []
+    scan = network.get("range")
+    if scan:
+        services = [r for r in scan.get("services", []) if r.get("ok")]
+        lines += ["", f"Network range scan ({_local_time(scan.get('finished_unix') or 0)})",
+                  f"  Scanned:  {scan.get('targets')} on ports {', '.join(str(p) for p in scan.get('ports', []))}"
+                  f" ({scan.get('probes')} checks{', stopped early' if scan.get('stopped') else ''})",
+                  f"  Found:    {sum(r['protocol'] == 'tls' for r in services)} TLS and "
+                  f"{sum(r['protocol'] == 'ssh' for r in services)} SSH services"]
+        for r in services[:40]:
+            if r["protocol"] == "tls":
+                group = r.get("group")
+                kex = (f"{group} (post-quantum)" if r.get("post_quantum") else
+                       f"{group} (classical)" if group else "classical")
+                cert = f", certificate {r['certificate_key']}" if r.get("certificate_key") else ""
+                lines.append(f"  {r['endpoint']}: {r.get('tls_version') or 'TLS'}, key exchange {kex}{cert}")
+            else:
+                pq = "post-quantum offered" if r.get("post_quantum") else "no post-quantum key exchange"
+                banner = f" ({r['banner']})" if r.get("banner") else ""
+                lines.append(f"  {r['endpoint']}: SSH{banner}, {pq}; "
+                             f"agrees {r.get('agreed_kex') or 'unknown'}")
+        if len(services) > 40:
+            lines.append(f"  … {len(services) - 40} more in network-discovery.json")
+    traffic = network.get("traffic")
+    if traffic:
+        servers = traffic.get("servers", [])
+        sites: Dict[str, Dict[str, Any]] = {}
+        for sv in servers:
+            site = sv.get("site") or sv.get("name") or sv["server_ip"]
+            entry = sites.setdefault(site, {"servers": 0, "connections": 0, "agreed": {}, "yours": False})
+            entry["servers"] += 1
+            entry["connections"] += sv["connections"]
+            entry["yours"] = entry["yours"] or bool(sv.get("yours"))
+            for k, v in sv.get("agreed", {}).items():
+                entry["agreed"][k] = entry["agreed"].get(k, 0) + v
+        yours = sum(1 for e in sites.values() if e["yours"])
+        lines += ["", f"Network traffic ({traffic.get('source')}, {_local_time(int(traffic.get('captured_unix') or 0))}"
+                  + (f", {traffic['seconds']} s" if traffic.get("seconds") else "") + ")",
+                  f"  Read:     {traffic.get('packets', 0):,} packets, {traffic.get('connections', 0)} TLS, QUIC or SSH "
+                  f"handshakes, {len(servers)} servers on {len(sites)} sites. Only handshakes were read; no packets were kept.",
+                  f"  Counted:  {yours} of your organization's sites (its domains and networks, and private addresses) "
+                  f"and this computer's own client offers. The {len(sites) - yours} external sites are listed for the "
+                  "inventory and not counted as risk or readiness (CISA's inventory covers systems operated by or "
+                  "on behalf of the agency). Sites are grouped by registrable domain (Public Suffix List)."]
+        if traffic.get("note"):
+            lines.append(f"  Capture:  {traffic['note']}")
+        ordered = sorted(sites.items(), key=lambda kv: (not kv[1]["yours"], -kv[1]["connections"], kv[0]))
+        for site, e in ordered[:40]:
+            agreed = ", ".join(f"{k} x{v}" for k, v in sorted(e["agreed"].items(), key=lambda kv: -kv[1])) or "not seen"
+            n, c = e["servers"], e["connections"]
+            lines.append(f"  {site} ({'yours' if e['yours'] else 'external'}): {n} server{'s' if n != 1 else ''}, "
+                         f"{c} connection{'s' if c != 1 else ''}, agreed {agreed}")
+        if len(ordered) > 40:
+            lines.append(f"  … {len(ordered) - 40} more sites in network-discovery.json")
+        for cl in traffic.get("classical_clients", [])[:10]:
+            lines.append(f"  Client {cl['client_ip']}: offered only classical groups in "
+                         f"{cl['classical_only']} of {cl['connections']} TLS connections")
+    return ("\n".join(lines) + "\n") if lines else ""
 
 
 def signature_text(signature: Optional[Dict[str, Any]]) -> str:
@@ -889,7 +990,9 @@ def scan_summary_text(run: Run, diff: Dict[str, Any], trigger: str,
         f"Findings:         {s['findings_total']}",
         f"Quantum-vulnerable: {s['quantum_vulnerable']} (high risk {s['high_risk']})",
         f"PQC-ready:        {s['pqc_ready']}",
-        f"PQC readiness:    {s['readiness_percent']}%",
+        f"Quantum-safe:     {s.get('quantum_safe', 0)} (AES, SHA-2, SHA-3, HMAC, key derivation; listed, not counted as risk)",
+        f"Only mentioned:   {s.get('mentions', 0)} (comments, docs, messages, test names; not counted)",
+        f"PQC readiness:    {s['readiness_percent']}% (PQC-ready of quantum-vulnerable plus PQC-ready)",
         f"Migration priority: P1 {s['priority_p1']} | P2 {s['priority_p2']} | P3 {s['priority_p3']}",
     ]
     if run.excluded_report_findings:
@@ -1012,6 +1115,10 @@ class DesktopService:
         # it acts as initiator. The handle stays in this process.
         self._kex_lock = threading.Lock()
         self._kex_offer: Optional[Dict[str, Any]] = None
+        # Network discovery: one range scan, capture or capture analysis at a time.
+        self._network_lock = threading.Lock()
+        self._network_job: Dict[str, Any] = {"state": "idle"}
+        self._network_stop = threading.Event()
 
     def _release_manifest(self) -> Optional[Dict[str, Any]]:
         candidates = [
@@ -1504,6 +1611,261 @@ class DesktopService:
         self.run_tls_check()
         return self.tls_state()
 
+    # ------------------------------------------------- network discovery
+    # Active: TLS and SSH servers in address ranges (netscan). Passive: the
+    # handshakes in live traffic or a capture file (netcapture). The latest
+    # results of each go into every scan's report and CBOM until cleared.
+
+    def _network_path(self) -> Path:
+        return _user_state_dir() / "network.json"
+
+    def network_settings(self) -> Dict[str, Any]:
+        settings = _read_json(self._settings_path()) or {}
+        stored = settings.get("network") if isinstance(settings.get("network"), dict) else {}
+        return {"targets": str(stored.get("targets") or ""),
+                "ports": str(stored.get("ports") or ", ".join(str(p) for p in netscan.DEFAULT_PORTS)),
+                "with_scan": bool(stored.get("with_scan", False)),
+                "own": str(stored.get("own") or "")}
+
+    def set_network_settings(self, targets: Optional[str] = None, ports: Optional[str] = None,
+                             with_scan: Optional[bool] = None, own: Optional[str] = None) -> Dict[str, Any]:
+        current = self.network_settings()
+        if own is not None:
+            own = " ".join(str(own).replace(",", " ").split())
+            netcapture.parse_own(own)                   # raises ValueError with a plain reason
+            current["own"] = ", ".join(own.split())
+        if targets is not None:
+            targets = " ".join(str(targets).split())
+            if targets:
+                netscan.parse_targets(targets)          # raises ValueError with a plain reason
+            current["targets"] = targets
+        if ports is not None:
+            current["ports"] = ", ".join(str(p) for p in netscan.parse_ports(str(ports)))
+        if with_scan is not None:
+            if not isinstance(with_scan, bool):
+                raise ValueError("with_scan must be true or false")
+            current["with_scan"] = with_scan
+        settings = _read_json(self._settings_path()) or {}
+        settings["network"] = current
+        _write_private_json(self._settings_path(), settings)
+        return self.network_state()
+
+    def _network_results(self) -> Dict[str, Any]:
+        stored = _read_json(self._network_path())
+        return stored if isinstance(stored, dict) else {}
+
+    def _save_network_results(self, key: str, value: Optional[Dict[str, Any]]) -> None:
+        with self._network_lock:
+            stored = self._network_results()
+            if value is None:
+                stored.pop(key, None)
+            else:
+                stored[key] = value
+            _write_private_json(self._network_path(), stored)
+
+    def network_capture_support(self) -> Dict[str, Any]:
+        system = platform.system()
+        if system == "Windows":
+            ok = bool(shutil.which("pktmon"))
+            return {"live": ok, "tool": "the Windows packet monitor (pktmon)",
+                    "note": "Windows asks for administrator approval once per capture." if ok else
+                            "pktmon needs Windows 10 version 2004 or later. Open a Wireshark capture instead."}
+        if system == "Linux":
+            root = hasattr(os, "geteuid") and os.geteuid() == 0
+            return {"live": root, "tool": "a raw network socket",
+                    "note": "Captures on every interface." if root else
+                            "Live capture needs Veloce to run as root. Open a tcpdump or Wireshark capture instead."}
+        return {"live": False, "tool": "", "note": "Open a tcpdump or Wireshark capture file."}
+
+    def _own_matcher(self) -> Callable[[Dict[str, Any]], bool]:
+        domains, networks = netcapture.parse_own(self.network_settings()["own"])
+        return lambda server: netcapture.is_own(server, domains, networks)
+
+    def _decorate_traffic(self, traffic: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Each server's site (Public Suffix List) and whether it is the organization's."""
+        if not traffic:
+            return traffic
+        own = self._own_matcher()
+        traffic = dict(traffic)
+        servers = []
+        for server in traffic.get("servers", []):
+            server = dict(server)
+            server["site"] = server.get("site") or publicsuffix.site(server.get("name") or server.get("server_ip", ""))
+            server["yours"] = own(server)
+            servers.append(server)
+        traffic["servers"] = servers
+        return traffic
+
+    def network_state(self) -> Dict[str, Any]:
+        results = self._network_results()
+        with self._network_lock:
+            job = dict(self._network_job)
+        return {"settings": self.network_settings(), "job": job, "range": results.get("range"),
+                "traffic": self._decorate_traffic(results.get("traffic")), "capture": self.network_capture_support(),
+                "capture_seconds": list(NETWORK_CAPTURE_SECONDS)}
+
+    def _start_network_job(self, kind: str, label: str, work: Callable[[], None],
+                           ends_unix: Optional[int] = None) -> Dict[str, Any]:
+        with self._network_lock:
+            if self._network_job.get("state") == "running":
+                raise ValueError(f"{self._network_job.get('label', 'A network job')} is still running")
+            self._network_stop.clear()
+            self._network_job = {"state": "running", "kind": kind, "label": label,
+                                 "started_unix": int(time.time()), "ends_unix": ends_unix, "progress": ""}
+
+        def run() -> None:
+            error = None
+            try:
+                work()
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                error = str(exc) or exc.__class__.__name__
+            with self._network_lock:
+                self._network_job.update(state="error" if error else "done", error=error,
+                                         finished_unix=int(time.time()),
+                                         stopped=self._network_stop.is_set())
+        threading.Thread(target=run, name=f"veloce-network-{kind}", daemon=True).start()
+        return self.network_state()
+
+    def _network_progress(self, text: str) -> None:
+        with self._network_lock:
+            self._network_job["progress"] = text
+
+    def _run_range_scan(self, record_progress: bool = True) -> Optional[Dict[str, Any]]:
+        settings = self.network_settings()
+        if not settings["targets"]:
+            return None
+        targets = netscan.parse_targets(settings["targets"])
+        ports = netscan.parse_ports(settings["ports"])
+        progress = (lambda done, total: self._network_progress(f"{done} of {total} checked")) \
+            if record_progress else None
+        result = netscan.scan(targets, ports, progress=progress, should_stop=self._network_stop.is_set)
+        result["targets"] = settings["targets"]
+        self._save_network_results("range", result)
+        return result
+
+    def start_network_scan(self) -> Dict[str, Any]:
+        settings = self.network_settings()
+        if not settings["targets"]:
+            raise ValueError("Enter the addresses to scan first, for example 10.0.0.0/24")
+        count = len(netscan.parse_targets(settings["targets"])) * len(netscan.parse_ports(settings["ports"]))
+        return self._start_network_job("range", f"Scanning {count} address and port pairs",
+                                       lambda: self._run_range_scan())
+
+    def _analyze_capture(self, path: Path, source: str, captured_unix: int, seconds: Optional[int]) -> None:
+        self._network_progress("Reading the handshakes in the capture")
+        analysis = netcapture.analyze(path, progress=lambda n: self._network_progress(f"{n:,} packets read"),
+                                      should_stop=self._network_stop.is_set)
+        summary = netcapture.summarize(analysis)
+        summary.update(source=source, captured_unix=captured_unix, seconds=seconds)
+        self._save_network_results("traffic", summary)
+
+    def start_capture(self, seconds: Any) -> Dict[str, Any]:
+        try:
+            seconds = int(seconds)
+        except (TypeError, ValueError):
+            raise ValueError("Choose how long to listen") from None
+        if seconds not in NETWORK_CAPTURE_SECONDS:
+            raise ValueError("Choose 30 seconds, 1, 2 or 5 minutes")
+        support = self.network_capture_support()
+        if not support["live"]:
+            raise ValueError(support["note"])
+        workdir = _user_state_dir() / "network-capture"
+        stop_file = workdir / "stop"
+
+        def work() -> None:
+            shutil.rmtree(workdir, ignore_errors=True)
+            workdir.mkdir(parents=True, exist_ok=True)
+            started = int(time.time())
+            def watch() -> None:
+                # Stop: tell the capture (also an elevated pktmon script) to end.
+                if self._network_stop.wait(seconds + 600):
+                    try:
+                        stop_file.touch()
+                    except OSError:
+                        pass                            # the capture has already finished
+            watcher = threading.Thread(target=watch, daemon=True)
+            watcher.start()
+            try:
+                self._network_progress("Listening")
+                capture_file = netcapture.capture(seconds, workdir, stop_file)
+                self._network_stop.clear()              # Stop ends the listening, not the analysis
+                self._analyze_capture(capture_file, "live capture", started, int(time.time()) - started)
+            finally:
+                # Packets are never kept: only the handshake summary is.
+                shutil.rmtree(workdir, ignore_errors=True)
+        return self._start_network_job("capture", f"Listening for {seconds} seconds", work,
+                                       ends_unix=int(time.time()) + seconds)
+
+    def analyze_capture_file(self, path: str) -> Dict[str, Any]:
+        path = (path or "").strip().strip('"')
+        if not path:
+            raise ValueError("Choose a .pcap or .pcapng capture file")
+        file = Path(path).expanduser()
+        if not file.is_file():
+            raise ValueError(f"Capture file not found: {path}")
+        with open(file, "rb") as handle:
+            if handle.read(4) not in (b"\x0a\x0d\x0d\x0a", b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4",
+                                       b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d"):
+                raise ValueError("That file is not a pcap or pcapng capture")
+        return self._start_network_job(
+            "analyze", f"Reading {file.name}",
+            lambda: self._analyze_capture(file, f"capture file {file.name}", int(file.stat().st_mtime), None))
+
+    def stop_network(self) -> Dict[str, Any]:
+        self._network_stop.set()
+        return self.network_state()
+
+    def clear_network(self, which: str) -> Dict[str, Any]:
+        if which not in ("range", "traffic"):
+            raise ValueError("which must be range or traffic")
+        self._save_network_results(which, None)
+        return self.network_state()
+
+    def network_findings(self) -> List[Dict[str, Any]]:
+        results = self._network_results()
+        findings: List[Dict[str, Any]] = []
+        if results.get("range"):
+            findings += netscan.to_findings(results["range"])
+        if results.get("traffic"):
+            traffic = results["traffic"]
+            findings += netcapture.to_findings(traffic, source=str(traffic.get("source") or "traffic capture"),
+                                               own=self._own_matcher())
+        return findings
+
+    def select_capture_file(self) -> str:
+        if platform.system() != "Windows":
+            if shutil.which("zenity"):
+                command = ["zenity", "--file-selection", "--title=Choose a capture file",
+                           "--file-filter=Captures | *.pcap *.pcapng *.cap"]
+            elif platform.system() == "Darwin":
+                command = ["osascript", "-e", 'POSIX path of (choose file with prompt "Choose a capture file")']
+            else:
+                raise RuntimeError("No graphical file picker is installed: type the path instead")
+        else:
+            command = [
+                "powershell.exe", "-NoProfile", "-STA", "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                # An invisible, top-most owner window, so the dialog opens in
+                # front of Veloce instead of behind it (as for the folder picker).
+                "$owner=New-Object System.Windows.Forms.Form; "
+                "$owner.StartPosition='CenterScreen'; "
+                "$owner.Size=New-Object System.Drawing.Size(1,1); "
+                "$owner.ShowInTaskbar=$false; "
+                "$owner.FormBorderStyle='FixedToolWindow'; "
+                "$owner.Opacity=0; $owner.TopMost=$true; "
+                "$owner.Show(); $owner.Activate(); "
+                "[System.Windows.Forms.Application]::DoEvents(); "
+                "$d=New-Object System.Windows.Forms.OpenFileDialog; "
+                "$d.Title='Choose a capture file'; "
+                "$d.Filter='Packet captures (*.pcapng;*.pcap;*.cap)|*.pcapng;*.pcap;*.cap|All files (*.*)|*.*'; "
+                "try { if($d.ShowDialog($owner) -eq 'OK'){$d.FileName} } "
+                "finally { $d.Dispose(); $owner.Close(); $owner.Dispose() }",
+            ]
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False,
+                                   **_subprocess_kwargs())
+        selected = completed.stdout.strip()
+        return selected if completed.returncode == 0 and selected else ""
+
     # ------------------------------------------------------ scan schedule
     # One schedule (on/off, every N minutes/hours/days/weeks) drives both the
     # in-app timer and, once saved, the operating-system task that scans
@@ -1960,11 +2322,23 @@ class DesktopService:
             # carries the results into every output (findings, CBOM,
             # inventory); an older one gets them added afterwards.
             tls_results = self.run_tls_check() if self.tls_endpoints() else []
+            # Network discovery: a fresh range scan when set to run with every
+            # scan, then the latest range and traffic results.
+            if self.network_settings()["with_scan"] and self.network_settings()["targets"]:
+                try:
+                    self._run_range_scan(record_progress=False)
+                except (ValueError, OSError):
+                    pass                                # the last stored range results are used
+            network = self._network_results()
+            network["traffic"] = self._decorate_traffic(network.get("traffic"))
+            if not network["traffic"]:
+                network.pop("traffic")
+            extra = tlsprobe.to_findings(tls_results) + self.network_findings()
             extra_findings: Optional[Path] = None
-            tls_in_scan = bool(tls_results) and _qsearch_supports(qsearch, "--extra-findings")
+            tls_in_scan = bool(extra) and _qsearch_supports(qsearch, "--extra-findings")
             if tls_in_scan:
                 extra_findings = _user_state_dir() / "external-findings.json"
-                _write_private_json(extra_findings, {"findings": tlsprobe.to_findings(tls_results)})
+                _write_private_json(extra_findings, {"findings": extra})
                 command += ["--extra-findings", str(extra_findings)]
             kwargs = _subprocess_kwargs()
             if os.name == "nt":
@@ -2006,8 +2380,11 @@ class DesktopService:
                 (staging / "tls-check.json").write_text(
                     json.dumps({"checked_unix": int(time.time()), "results": tls_results}, indent=2) + "\n",
                     encoding="utf-8")
-                if not tls_in_scan:
-                    _append_findings(staging / "findings.json", tlsprobe.to_findings(tls_results))
+            if network.get("range") or network.get("traffic"):
+                (staging / "network-discovery.json").write_text(
+                    json.dumps(network, indent=2, default=str) + "\n", encoding="utf-8")
+            if extra and not tls_in_scan:
+                _append_findings(staging / "findings.json", extra)
 
             run = load_run(staging, exclude_dirs=self._report_excludes())
             original = staging / "cbom.cdx.json"
@@ -2041,7 +2418,7 @@ class DesktopService:
                 scan_summary_text(run, diff, trigger, final.name, skipped,
                                   cbom_rebuilt=(staging / "cbom.qsearch.cdx.json").is_file(),
                                   signature=signature)
-                + tls_summary_text(tls_results), encoding="utf-8")
+                + tls_summary_text(tls_results) + network_summary_text(network), encoding="utf-8")
             staging.rename(final)
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
@@ -2213,6 +2590,7 @@ class DesktopService:
             "watch_folders": self.watch_folders() if enabled else [],
             "skip_folders": self.skip_folders() if enabled else [],
             "tls": self.tls_state() if enabled else None,
+            "network": self.network_state() if enabled else None,
             "result": result,
             "integrations": self.integrations_state() if enabled else None,
         }
@@ -2956,6 +3334,25 @@ class DesktopHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/qsearch/endpoints":
                 self._send_json(self.service.set_tls_endpoint(
                     str(data.get("action", "")), str(data.get("endpoint", ""))))
+            elif parsed.path == "/api/network/settings":
+                self._send_json(self.service.set_network_settings(
+                    data.get("targets") if "targets" in data else None,
+                    data.get("ports") if "ports" in data else None,
+                    data.get("with_scan") if "with_scan" in data else None,
+                    data.get("own") if "own" in data else None))
+            elif parsed.path == "/api/network/scan":
+                self._send_json(self.service.start_network_scan(), HTTPStatus.ACCEPTED)
+            elif parsed.path == "/api/network/capture":
+                self._send_json(self.service.start_capture(data.get("seconds")), HTTPStatus.ACCEPTED)
+            elif parsed.path == "/api/network/analyze":
+                self._send_json(self.service.analyze_capture_file(str(data.get("path", ""))),
+                                HTTPStatus.ACCEPTED)
+            elif parsed.path == "/api/network/select-file":
+                self._send_json({"path": self.service.select_capture_file()})
+            elif parsed.path == "/api/network/stop":
+                self._send_json(self.service.stop_network())
+            elif parsed.path == "/api/network/clear":
+                self._send_json(self.service.clear_network(str(data.get("which", ""))))
             elif parsed.path == "/api/qsearch/tls-check":
                 self._send_json(self.service.check_tls_now())
             elif parsed.path == "/api/qsearch/tls-trust":

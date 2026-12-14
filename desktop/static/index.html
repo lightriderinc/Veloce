@@ -159,25 +159,6 @@
               <p id="schedule-note" class="field-note">Scans also run while Veloce is closed. Each scan is saved as a dated report folder.</p>
             </article>
 
-            <article class="panel endpoints-panel">
-              <div class="panel-heading">
-                <h3>External endpoints (TLS)</h3>
-                <button id="tls-check" class="secondary-button">Check now</button>
-              </div>
-              <p class="field-note endpoints-intro">Checks your servers for post-quantum TLS: the key exchange they agree to (ML-KEM), how they prove who they are (ML-DSA or classical signatures), whether their certificate chain is trusted and hybrid, and whether they meet a policy. Each scan checks them again and adds the results to the report and CBOM.</p>
-              <div class="tls-trust">
-                <label>Policy <select id="tls-profile" aria-label="Policy"></select></label>
-                <label class="tls-ca">Trusted CA file <input id="tls-ca-file" placeholder="Optional: a .pem file for a private or outside CA" spellcheck="false" autocomplete="off" aria-label="Trusted CA file"></label>
-                <button id="tls-trust-save" class="quiet-button inline">Save</button>
-              </div>
-              <p id="tls-tool" class="field-note"></p>
-              <form id="tls-add" class="path-row compact">
-                <input id="tls-endpoint" placeholder="www.example.com or host:8443" spellcheck="false" autocomplete="off" aria-label="Host name">
-                <button type="submit" class="secondary-button">Add</button>
-              </form>
-              <ul id="tls-endpoints" class="folder-list endpoint-list"></ul>
-              <p id="tls-checked" class="field-note"></p>
-            </article>
           </div>
 
           <div id="scan-progress" class="progress-panel hidden" aria-live="polite">
@@ -191,7 +172,7 @@
               <article class="metric-card"><span class="metric-label">PQC readiness</span><strong id="readiness-value">—</strong><small id="readiness-detail"></small></article>
               <article class="metric-card danger"><span class="metric-label">Quantum-vulnerable</span><strong id="vulnerable-count">0</strong><small id="vulnerable-detail"></small></article>
               <article class="metric-card danger"><span class="metric-label">Migrate first (P1)</span><strong id="p1-count">0</strong><small id="priority-detail"></small></article>
-              <article class="metric-card success"><span class="metric-label">PQC-ready</span><strong id="pqc-count">0</strong><small>Findings</small></article>
+              <article class="metric-card success"><span class="metric-label">PQC-ready</span><strong id="pqc-count">0</strong><small id="pqc-detail">Findings</small></article>
             </div>
 
             <article id="changes-panel" class="panel changes-panel hidden">
@@ -253,10 +234,23 @@
                 <button id="migrate-toggle" class="primary-button" aria-expanded="false" aria-controls="migrate-body">Migrate</button>
               </div>
               <div id="migrate-body" class="migrate-body hidden">
-                <div class="dest-grid">
-                  <section class="dest-card" data-target="lightrider">
+                <div class="dest-picker">
+                  <label for="migrate-target">Destination</label>
+                  <select id="migrate-target" class="select">
+                    <option value="">Choose a destination…</option>
+                    <option value="lightrider">Light Rider PQC platform</option>
+                    <option value="splunk">Splunk</option>
+                    <option value="sentinel">Microsoft Sentinel</option>
+                    <option value="sonarqube">SonarQube</option>
+                    <option value="cbom">AQtive Guard / CBOM file</option>
+                    <option value="r2">Cloudflare R2</option>
+                  </select>
+                  <span id="migrate-auto" class="field-note"></span>
+                </div>
+                <div class="dest-grid dest-single">
+                  <section class="dest-card hidden" data-target="lightrider">
                     <header>
-                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>Light Rider PQC platform</strong></label>
+                      <strong class="dest-name">Light Rider PQC platform</strong>
                       <span class="flow-state off dest-state">Not set up</span>
                     </header>
                     <p class="dest-desc">Shows each scan on your Dashboard at pqc.lightriderinc.com, like an online qSearch scan. Uses the Light Rider Cloud API key active above (lr_live_…); nothing else to enter. Findings include file paths and this computer's name.</p>
@@ -270,9 +264,9 @@
                     <p class="dest-last field-note"></p>
                   </section>
 
-                  <section class="dest-card" data-target="splunk">
+                  <section class="dest-card hidden" data-target="splunk">
                     <header>
-                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>Splunk</strong></label>
+                      <strong class="dest-name">Splunk</strong>
                       <span class="flow-state off dest-state">Not set up</span>
                     </header>
                     <p class="dest-desc">HTTP Event Collector. Scan, CBOM asset, finding and change events (sourcetype veloce:qsearch:*).</p>
@@ -290,9 +284,9 @@
                     <p class="dest-last field-note"></p>
                   </section>
 
-                  <section class="dest-card" data-target="sentinel">
+                  <section class="dest-card hidden" data-target="sentinel">
                     <header>
-                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>Microsoft Sentinel</strong></label>
+                      <strong class="dest-name">Microsoft Sentinel</strong>
                       <span class="flow-state off dest-state">Not set up</span>
                     </header>
                     <p class="dest-desc">Azure Monitor Logs Ingestion API into the table VeloceQSearch_CL. Azure and Azure Government.</p>
@@ -312,9 +306,9 @@
                     <p class="dest-last field-note"></p>
                   </section>
 
-                  <section class="dest-card" data-target="sonarqube">
+                  <section class="dest-card hidden" data-target="sonarqube">
                     <header>
-                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>SonarQube</strong></label>
+                      <strong class="dest-name">SonarQube</strong>
                       <span class="flow-state off dest-state">Not set up</span>
                     </header>
                     <p class="dest-desc">Writes veloce-sonar-issues.json into the project. sonar-scanner imports it with sonar.externalIssuesReportPaths.</p>
@@ -329,9 +323,9 @@
                     <p class="dest-last field-note"></p>
                   </section>
 
-                  <section class="dest-card" data-target="cbom">
+                  <section class="dest-card hidden" data-target="cbom">
                     <header>
-                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>AQtive Guard / CBOM file</strong></label>
+                      <strong class="dest-name">AQtive Guard / CBOM file</strong>
                       <span class="flow-state off dest-state">Not set up</span>
                     </header>
                     <p class="dest-desc">Validated CycloneDX 1.6 file for SandboxAQ AQtive Guard (Data sources → CBOM) and other CBOM tools.</p>
@@ -345,9 +339,9 @@
                     <p class="dest-last field-note"></p>
                   </section>
 
-                  <section class="dest-card" data-target="r2">
+                  <section class="dest-card hidden" data-target="r2">
                     <header>
-                      <label class="dest-pick"><input type="checkbox" class="dest-select"> <strong>Cloudflare R2</strong></label>
+                      <strong class="dest-name">Cloudflare R2</strong>
                       <span class="flow-state off dest-state">Not set up</span>
                     </header>
                     <p class="dest-desc">Uploads each scan's CycloneDX 1.6 CBOM and a summary to an R2 bucket: prefix/computer/date-time/, plus a latest/ copy. Any S3-compatible storage works with an endpoint URL.</p>
@@ -367,12 +361,98 @@
                   </section>
                 </div>
                 <div class="migrate-actions">
-                  <span id="migrate-status" class="field-note">Choose one or more destinations, then send.</span>
-                  <button id="migrate-send" class="primary-button" disabled>Send to selected</button>
+                  <span id="migrate-status" class="field-note">Choose a destination, enter its details, then send.</span>
+                  <button id="migrate-send" class="primary-button" disabled>Send</button>
                 </div>
               </div>
             </article>
           </div>
+
+            <article id="network-panel" class="panel network-panel">
+              <div class="panel-heading">
+                <h3>Network discovery</h3>
+                <span id="network-note" class="tag">Not run yet</span>
+              </div>
+              <p class="field-note endpoints-intro">Finds the cryptography on your network: TLS and SSH servers in an address range, and the handshakes in live traffic. The results go into each scan's report and CBOM until you clear them.</p>
+              <div class="dest-picker">
+                <label for="net-mode">Discovery</label>
+                <select id="net-mode" class="select">
+                  <option value="traffic">Listen to network traffic</option>
+                  <option value="range">Scan a network range</option>
+                </select>
+              </div>
+              <div class="network-grid single">
+                <section class="network-box" data-net-mode="traffic">
+                  <div class="network-actions start">
+                    <select id="net-seconds" class="select" aria-label="How long to listen"></select>
+                    <button id="net-listen" class="primary-button">Start listening</button>
+                  </div>
+                  <p id="net-capture-note" class="field-note"></p>
+                  <label>Your organization's domains and networks
+                    <span class="path-row compact"><input id="net-own" placeholder="disa.mil, army.mil, 10.0.0.0/8" spellcheck="false" autocomplete="off"><button id="net-own-save" class="secondary-button">Save</button></span>
+                  </label>
+                  <p class="field-note">Servers under these, and on private addresses, are yours: they count as risk and readiness. Other servers are listed as external and not counted, as CISA's inventory covers systems run by or for your organization.</p>
+                  <label>Or read a capture file (.pcap, .pcapng)
+                    <span class="path-row compact"><input id="net-file" placeholder="C:\captures\traffic.pcapng" spellcheck="false" autocomplete="off"><button id="net-file-choose" class="secondary-button">Choose</button><button id="net-file-read" class="secondary-button">Read</button></span>
+                  </label>
+                  <p class="field-note">Only the handshakes are read (TLS, QUIC and SSH): which key exchange and certificate each connection uses. QUIC handshakes are read with the public keys every QUIC connection starts with (RFC 9001). No traffic is decrypted and no packets are kept.</p>
+                </section>
+                <section class="network-box hidden" data-net-mode="range">
+                  <label>Addresses<input id="net-targets" placeholder="10.0.0.0/24, 10.0.1.5-40, server.example.mil" spellcheck="false" autocomplete="off"></label>
+                  <label>Ports<input id="net-ports" spellcheck="false" autocomplete="off"></label>
+                  <label class="check"><input type="checkbox" id="net-with-scan"> Scan the range again with every qSearch scan</label>
+                  <div class="network-actions">
+                    <button id="net-save" class="quiet-button inline">Save</button>
+                    <button id="net-scan" class="primary-button">Scan range</button>
+                  </div>
+                  <p class="field-note">Connects to each address and reads its TLS or SSH handshake. No login is tried and no data is sent. Scan only networks you are allowed to scan.</p>
+                </section>
+              </div>
+              <div id="net-job" class="network-job hidden" aria-live="polite">
+                <div class="spinner" aria-hidden="true"></div>
+                <div><strong id="net-job-label"></strong><p id="net-job-progress"></p></div>
+                <button id="net-stop" class="secondary-button progress-stop">Stop</button>
+              </div>
+              <div id="net-results" class="network-results hidden">
+                <div class="panel-heading">
+                  <h4 id="net-results-title">What was found</h4>
+                  <span class="scope-actions">
+                    <button id="net-clear-range" class="quiet-button inline hidden">Clear these results</button>
+                    <button id="net-clear-traffic" class="quiet-button inline hidden">Clear these results</button>
+                  </span>
+                </div>
+                <p id="net-summary" class="field-note"></p>
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Server</th><th>Protocol</th><th>Key exchange</th><th>Authentication</th><th>Status</th><th>Seen by</th></tr></thead>
+                    <tbody id="net-body"></tbody>
+                  </table>
+                </div>
+                <ul id="net-clients" class="note-list"></ul>
+                <p id="net-empty" class="field-note hidden"></p>
+                <p class="field-note">Run <strong>Scan now</strong> to add these results to the report and the signed CBOM.</p>
+              </div>
+            </article>
+
+            <article id="endpoints-panel" class="panel endpoints-panel">
+              <div class="panel-heading">
+                <h3>External endpoints (TLS)</h3>
+                <button id="tls-check" class="secondary-button">Check now</button>
+              </div>
+              <p class="field-note endpoints-intro">Checks your servers for post-quantum TLS: the key exchange they agree to (ML-KEM), how they prove who they are (ML-DSA or classical signatures), whether their certificate chain is trusted and hybrid, and whether they meet a policy. Each scan checks them again and adds the results to the report and CBOM.</p>
+              <div class="tls-trust">
+                <label>Policy <select id="tls-profile" aria-label="Policy"></select></label>
+                <label class="tls-ca">Trusted CA file <input id="tls-ca-file" placeholder="Optional: a .pem file for a private or outside CA" spellcheck="false" autocomplete="off" aria-label="Trusted CA file"></label>
+                <button id="tls-trust-save" class="quiet-button inline">Save</button>
+              </div>
+              <p id="tls-tool" class="field-note"></p>
+              <form id="tls-add" class="path-row compact">
+                <input id="tls-endpoint" placeholder="www.example.com or host:8443" spellcheck="false" autocomplete="off" aria-label="Host name">
+                <button type="submit" class="secondary-button">Add</button>
+              </form>
+              <ul id="tls-endpoints" class="folder-list endpoint-list"></ul>
+              <p id="tls-checked" class="field-note"></p>
+            </article>
         </div>
       </section>
 

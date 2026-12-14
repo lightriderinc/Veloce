@@ -10,8 +10,9 @@ Everything below lives on the **qSearch** page of Veloce Desktop.
 | **Skipped automatically** (in Scan scope) | qSearch skips Veloce's own folders without any setting: a source copy (`qsearch/src/patterns.rs` and `desktop/veloce_desktop.py`), a `qsearch` crate, an unpacked package (`bin/qsearch.exe` with `bin/veloce.exe`) and an install (`Veloce.exe` with `_internal`), plus earlier report folders and scan reports or CBOMs saved as single files (recognised by content: a CycloneDX BOM with cryptographic assets, or a findings list with qSearch classifications). A folder chosen as a scan root is always scanned whole. `qsearch-run.log` counts them (`skipped_veloce_folders`, `skipped_report_files`) and lists each skipped Veloce folder (`skipped_veloce_folder:`); the Scan scope row shows the list on hover. |
 | **Skip folder** (in Scan scope) | Folders inside the scope that are not scanned: copies of a project, vendored code, test data. Passed to qSearch as `--skip`; with a qSearch before 1.4 the app leaves their findings out instead. |
 | **Reports kept** (in Scan schedule) | How many dated report folders to keep (2 to 500, default 10), with the size of the latest report and the total. |
-| **External endpoints (TLS)** (below Scan scope) | Checks whether listed servers agree to post-quantum key exchange; see below. |
-| **Migrate CBOM** (below All findings) | Sends the scan to Splunk, Microsoft Sentinel, SonarQube, Cloudflare R2, or an AQtive Guard / CBOM file. Each destination has its own settings, **Test**, and **After every scan**; **Send to selected** sends now. |
+| **Network discovery** (near the bottom) | Choose **Listen to network traffic** or **Scan a network range** from the Discovery list; each shows its own form and its own results. See below. |
+| **External endpoints (TLS)** (at the bottom of the page) | Checks whether listed servers agree to post-quantum key exchange; see below. |
+| **Migrate CBOM** (below All findings) | Sends the scan to the Light Rider PQC platform, Splunk, Microsoft Sentinel, SonarQube, Cloudflare R2, or an AQtive Guard / CBOM file. Choose one **Destination** from the list to see its settings, **Test** and **After every scan**; the send button (for example **Send to Splunk**) sends now. The list marks destinations that are set up, and the line beside it names those sent to after every scan. |
 
 ## What is in a report folder
 
@@ -47,6 +48,29 @@ Everything below lives on the **qSearch** page of Veloce Desktop.
 * Switching the schedule **off** removes the task. With it off, scans only run on **Scan now**, on key activation, and on a scope change.
 * `VELOCE_BACKGROUND_TASK=0` keeps Veloce from registering any task (the schedule then runs while Veloce is open). The test suite sets it.
 
+## Network discovery
+
+Two ways to find the cryptography on a network. Their latest results go into every scan's report (`network-discovery.json`, `findings.json`, `scan-summary.txt`) and the signed CBOM until **Clear** is clicked.
+
+**Scan a network range** (no administrator rights needed). Enter addresses (`10.0.0.0/24`, `10.0.1.5-40`, host names; at most 4,096 addresses) and ports (default 443, 8443, 22, 636, 993, 995, 465, 5986, 3389; at most 32). Veloce connects to each one:
+
+* an SSH server sends its version and key-exchange lists (KEXINIT): Veloce records whether it offers `mlkem768x25519-sha256` (or `sntrup761x25519-sha512`), the exchange a current OpenSSH client would agree, and its host-key types;
+* anything else gets the same TLS 1.3 ClientHello as External endpoints (X25519MLKEM768 and the CNSA 2.0 groups): Veloce records the group the server chose and its certificate key.
+
+No login is tried and no application data is sent. **Scan the range again with every qSearch scan** repeats it before each scan, scheduled ones included. Scan only networks you are allowed to scan. For the full ML-DSA, chain and CNSA 2.0 policy check of a server, add it under External endpoints.
+
+**Listen to network traffic** (passive, like a network sensor). Choose 30 seconds to 5 minutes and **Start listening**; use network applications meanwhile.
+
+* Windows: uses the built-in packet monitor `pktmon` (Windows 10 2004 or later). Windows asks for administrator approval once per capture.
+* Linux: a raw socket on every interface; Veloce must run as root.
+* Any system: **Read a capture file** from Wireshark or tcpdump (`.pcap`, `.pcapng`).
+
+From each connection Veloce reads only the handshake: for TLS the ClientHello (server name, offered groups) and ServerHello (chosen group), plus the certificate and ServerKeyExchange for TLS 1.2; for QUIC (HTTP/3, which browsers use for many large sites) the same ClientHello and ServerHello inside the Initial packets, which RFC 9001 protects with keys derived from public values in the packet (any observer, Wireshark included, reads them the same way); for SSH both KEXINIT lists and from them the agreed key exchange and host key. No traffic is decrypted. Only connections that start during the capture are seen; when none is found, the result says what the capture held (TCP, UDP, QUIC packets, packets cut short). The capture file is deleted after reading; only the handshake summary is kept. A TLS 1.3 server certificate is encrypted in transit and is not read here (the range scan and External endpoints read it).
+
+**Yours or external.** Traffic results are grouped by site: the registrable domain of each server name, from the Public Suffix List (the list browsers use to decide which names belong to one site), so `ads.google.com` and `www.google.com` are both `google.com`. Enter **Your organization's domains and networks** (for example `disa.mil, 10.0.0.0/8`); servers under them, and on private, loopback or link-local addresses, are yours and count as risk and readiness. Every other server is external: it stays in the report and the CBOM, classified `context` with the note "external server … listed for the inventory, not counted", because CISA's inventory strategy covers systems operated by or on behalf of the agency. What this computer offered as a client always counts. A browser page loads many third-party servers (ads, analytics, CDNs); they appear as external sites.
+
+The results say who should upgrade: a server that chose a classical group although the client offered X25519MLKEM768 needs the server upgrade; when no client offered a post-quantum group, the clients do. Clients that offered only classical groups are listed separately.
+
 ## External endpoints (TLS)
 
 The qSearch tab has a list of host names (for example `www.example.com` or `host:8443`). Each one gets two checks.
@@ -76,7 +100,7 @@ Veloce looks for OpenSSL in this order: `VELOCE_OPENSSL` (full path to `openssl`
 
 ## Migrate destinations
 
-**Light Rider PQC platform (Dashboard).** Sends the scan to `https://pqc.lightriderinc.com/api/veloce/qsearch` with the Light Rider Cloud API key activated on the qSearch page (`lr_live_…`, from cloud.lightriderinc.com/settings/api-keys); there is nothing else to enter. The platform asks Light Rider Cloud who owns the key and shows the scan on that user's Dashboard, in the same Analytics, Findings, Fix plan and Inventory tabs as an online qSearch scan. Body: JSON `lightrider-qsearch-upload/1`, gzip-compressed; qSearch's own finding fields; comments and documentation (low confidence) are listed, not counted; up to 25,000 findings with at most 2,000 mentions. An EMS key (`lr_…` without `live_`/`test_`) cannot be used. Off by default: findings name files and this computer. Test checks the key without storing anything.
+**Light Rider PQC platform (Dashboard).** Sends the scan to `https://pqc.lightriderinc.com/api/veloce/qsearch` with the Light Rider Cloud API key activated on the qSearch page (`lr_live_…`, from cloud.lightriderinc.com/settings/api-keys); there is nothing else to enter. The platform asks Light Rider Cloud who owns the key and shows the scan on that user's Dashboard, in the same Analytics, Findings, Fix plan and Inventory tabs as an online qSearch scan. Body: JSON `lightrider-qsearch-upload/1`, gzip-compressed; qSearch's own finding fields; comments and documentation (low confidence) are listed, not counted; up to 25,000 findings with at most 2,000 mentions. An EMS key (`lr_…` without `live_`/`test_`) cannot be used. Off by default: findings name files and this computer. Test checks the key without storing anything. For a dev or preview deployment, change **Platform address**; if that deployment is behind Vercel Authentication (Test says so), set `VELOCE_VERCEL_BYPASS` to the project's *Protection Bypass for Automation* secret (Vercel: Settings → Deployment Protection) before starting Veloce, and `VELOCE_LIGHTRIDER_API_KEY` to a key from the matching Light Rider Cloud (`lr_test_…` outside production).
 
 | Destination | What is sent | Setup |
 |---|---|---|
@@ -87,7 +111,7 @@ Veloce looks for OpenSSL in this order: `VELOCE_OPENSSL` (full path to `openssl`
 | **Cloudflare R2** | `<folder>/<computer>/<UTC time>/cbom.cdx.json` and `summary.json`, plus `<folder>/<computer>/latest/cbom.cdx.json` | Account ID, bucket, and an R2 API token with Object Read & Write on the bucket (access key ID and secret). Any S3-compatible storage works with **S3 endpoint** instead of the account ID. Free local test: `docker compose -f integrations/local/docker-compose.r2-local.yml up -d`, endpoint `http://localhost:8333`, bucket `veloce-cboms`, keys `veloce-local` / `veloce-local-secret`. |
 
 **How much is sent:**
-* **Send to selected** sends the full set: quantum-vulnerable and PQC-ready findings.
+* **Send to …** sends the full set: quantum-vulnerable and PQC-ready findings.
 * **After every scan** sends the full set the first time, then only the changes (a few KB per scan). If a delivery fails, the next one sends the full set again, so nothing is lost.
 
 **Secrets** (HEC token, Sentinel client secret, R2 secret access key) are stored with Windows DPAPI for the signed-in user and are never shown again. The environment variables `VELOCE_SPLUNK_HEC_TOKEN`, `VELOCE_SENTINEL_CLIENT_SECRET` and `VELOCE_R2_SECRET_ACCESS_KEY` override the stored values.

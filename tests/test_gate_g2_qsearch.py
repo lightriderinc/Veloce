@@ -82,7 +82,11 @@ def test_evaluation_assigns_priority_and_replacement(scan):
     # High-risk signatures are P2; medium-risk findings are P3.
     assert by_alg["ECDSA"]["priority"] == "P2"
     assert by_alg["ECDSA"]["target"] == "ML-DSA-65"
-    assert by_alg["RSA/EC (library keygen)"]["priority"] == "P3"
+    # One finding per use: rsa.generate_private_key(...) is RSA, not also the
+    # generic "RSA/EC (library keygen)" (qSearch 1.6.0).
+    assert "RSA/EC (library keygen)" not in by_alg
+    app = [f for f in doc["findings"] if f["asset"].endswith("app.py") and f["classification"] == "quantum-vulnerable"]
+    assert [f["algorithm"] for f in app] == ["RSA"] and app[0]["priority"] == "P1"
     # PQC-ready and context findings need no replacement.
     assert by_alg["ML-KEM"]["priority"] == "none" and by_alg["ML-KEM"]["target"] == ""
     assert all(f["collector"] == "source" for f in doc["findings"])

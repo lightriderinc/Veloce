@@ -26,6 +26,8 @@ REPORT_FILE_NAMES = frozenset(
         "findings.csv",
         "cbom.cdx.json",
         "tls-check.json",
+        "network-discovery.json",
+        "signature-check.json",
         "m2302-inventory.json",
         "evaluation.json",
         "executive-summary.txt",
@@ -57,6 +59,9 @@ OWN_OUTPUT_PREFIXES = ("veloce-cbom-",)
 CLASS_QV = "quantum-vulnerable"
 CLASS_READY = "pqc-ready"
 CLASS_CONTEXT = "context"
+# AES, SHA-2, SHA-3, HMAC, key derivation (qSearch 1.6.0): listed for a full
+# inventory, never counted as risk or in the readiness percentage.
+CLASS_SAFE = "quantum-safe"
 PRIORITY_ORDER = {"P1": 1, "P2": 2, "P3": 3, "none": 9, "": 9}
 RISK_ORDER = {"high": 1, "medium": 2, "low": 3, "info": 4, "": 9}
 
@@ -195,7 +200,7 @@ class Run:
 
     @property
     def counts(self) -> Dict[str, int]:
-        c = {"total": len(self.findings), CLASS_QV: 0, CLASS_READY: 0, CLASS_CONTEXT: 0,
+        c = {"total": len(self.findings), CLASS_QV: 0, CLASS_READY: 0, CLASS_SAFE: 0, CLASS_CONTEXT: 0,
              "high_risk": 0, "P1": 0, "P2": 0, "P3": 0}
         for f in self.findings:
             if f.classification in c:
@@ -227,6 +232,7 @@ class Run:
             "findings_total": c["total"],
             "quantum_vulnerable": c[CLASS_QV],
             "pqc_ready": c[CLASS_READY],
+            "quantum_safe": c[CLASS_SAFE],
             "context": c[CLASS_CONTEXT],
             "high_risk": c["high_risk"],
             "priority_p1": c["P1"],

@@ -462,7 +462,12 @@ td.asset-name { font-weight: 600; overflow-wrap: anywhere; }
 .dest-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .dest-card { display: flex; flex-direction: column; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
 .dest-card header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.dest-pick { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 15px; }
+.dest-name { font-size: 15px; }
+.dest-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 16px; }
+.dest-picker label { color: var(--muted); font-size: 13px; font-weight: 600; }
+.dest-picker .select { width: auto; min-width: 300px; }
+.dest-picker .field-note { margin: 0; }
+.dest-grid.dest-single { grid-template-columns: minmax(0, 720px); }
 .dest-desc { margin: 8px 0 12px; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .dest-fields { display: grid; gap: 10px; }
 .dest-fields label { display: grid; gap: 5px; color: var(--muted); font-size: 13px; font-weight: 500; }
@@ -525,7 +530,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--lr-red);
 }
 
 /* External endpoints (TLS) */
-.endpoints-panel { grid-column: 1 / -1; margin-top: 0; }
+.endpoints-panel { margin-top: 20px; }
 .endpoints-intro { margin: 0 0 12px; }
 .endpoint-list { margin-top: 8px; }
 .endpoint-list li { align-items: center; }
@@ -561,3 +566,31 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--lr-red);
 .folder-list li.auto-skip .auto-skip-label { display: flex; flex-direction: column; gap: 2px; }
 .folder-list li.auto-skip .auto-skip-label small { font-size: 12px; }
 .changes-scanner { margin: 4px 0 10px; color: #b45309; }
+
+/* Network discovery */
+.network-panel { margin-top: 20px; }
+.network-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.network-box { display: flex; flex-direction: column; gap: 10px; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
+.network-box h4 { margin: 0; font-size: 15px; }
+.network-box > label { display: grid; gap: 5px; color: var(--muted); font-size: 13px; font-weight: 500; }
+.network-box > label.check { display: flex; align-items: center; gap: 8px; color: var(--ink-2); }
+.network-box input:not([type="checkbox"]) { width: 100%; min-width: 0; height: 38px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); color: var(--ink); font-size: 14px; outline: none; }
+.network-box input:focus { border-color: var(--lr-red); box-shadow: 0 0 0 4px var(--accent-soft); }
+.network-box .field-note { margin: 0; }
+.network-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.network-actions.start { justify-content: flex-start; }
+.network-actions .primary-button { min-height: 38px; padding: 0 18px; font-size: 14px; }
+.network-job { display: flex; align-items: center; gap: 16px; margin-top: 16px; padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.network-job p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+.network-job .progress-stop { margin-left: auto; min-height: 34px; padding: 0 14px; font-size: 14px; }
+.network-results { margin-top: 18px; }
+.network-results h4 { margin: 0; font-size: 15px; }
+.network-results td small { display: block; color: var(--muted); font-size: 12px; }
+@media (max-width: 1120px) { .network-grid { grid-template-columns: 1fr; } }
+/* Algorithm names such as mlkem768x25519 must not turn "x" into a times sign. */
+.network-results td, .table-wrap td { font-feature-settings: "calt" 0; }
+.network-grid.single { grid-template-columns: minmax(0, 720px); }
+.net-site td { background: var(--surface-2); cursor: pointer; font-weight: 600; }
+.net-site td small { display: inline; margin-left: 8px; font-weight: 400; }
+.net-site .net-caret { display: inline-block; width: 14px; color: var(--muted); }
+.net-child td:first-child { padding-left: 34px; }

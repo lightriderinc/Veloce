@@ -565,7 +565,8 @@ def test_discovery_runs_automatically_and_fills_the_cbom_view(desktop, tmp_path)
     assert cbom["components"] >= counts["assets"] > 0
     assert set(veloce_desktop.REPORT_FILES) <= set(result["outputs"])
     # tls-check.json only with endpoints; cbom.qsearch.cdx.json only with a qSearch before 1.4
-    assert set(veloce_desktop.EXTRA_REPORT_FILES) - {"tls-check.json", "cbom.qsearch.cdx.json"} <= set(result["outputs"])
+    assert set(veloce_desktop.EXTRA_REPORT_FILES) - {"tls-check.json", "network-discovery.json",
+                                                     "cbom.qsearch.cdx.json"} <= set(result["outputs"])
     report = Path(result["output"])
     assert report == desktop.latest_report_dir() and (report / "cbom.cdx.json").is_file()
     assert report.parent == desktop.report_root() and report.name.startswith("qsearch-")

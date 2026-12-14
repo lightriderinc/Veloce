@@ -13,6 +13,7 @@ Findings are qSearch's own fields; comments and documentation (confidence
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any, Dict, List
 
@@ -82,7 +83,14 @@ class LightriderPlatformSink:
         self.client = client or HttpClient()
 
     def _headers(self) -> Dict[str, str]:
-        return {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
+        # A Vercel deployment behind Vercel Authentication (dev and preview
+        # sites) lets a request through with the project's "Protection Bypass
+        # for Automation" secret. Production at pqc.lightriderinc.com needs none.
+        bypass = os.environ.get("VELOCE_VERCEL_BYPASS", "").strip()
+        if bypass:
+            headers["x-vercel-protection-bypass"] = bypass
+        return headers
 
     def test(self) -> PushResult:
         try:
@@ -110,12 +118,30 @@ class LightriderPlatformSink:
                           files=[info["url"]] if info.get("url") else [])
 
 
-def _explain(exc: HttpError) -> str:
-    message = ""
+def _error_text(body: Any) -> str:
+    """The error text of a response body. Our platform sends {"error": "..."};
+    Vercel's own errors send {"error": {"code": ..., "message": ...}}; a
+    sign-in or error page is HTML."""
+    if not body:
+        return ""
+    text = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body)
     try:
-        message = (json.loads(exc.body) or {}).get("error", "") if exc.body else ""
-    except (ValueError, AttributeError):
-        message = ""
+        data = json.loads(text)
+    except ValueError:
+        return "the server answered with a web page, not the PQC platform API (check the address; " \
+               "a Vercel preview may need deployment protection turned off)" if "<html" in text.lower() else ""
+    if isinstance(data, dict) and (data.get("protection") or {}).get("vercel_auth_enabled"):
+        return ("this Vercel deployment is protected by Vercel Authentication: set VELOCE_VERCEL_BYPASS to the "
+                "project's Protection Bypass for Automation secret, or use the public address")
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict):
+        parts = [str(error.get(k)) for k in ("message", "code") if error.get(k)]
+        return " (".join(parts) + (")" if len(parts) == 2 else "")
+    return str(error or "")
+
+
+def _explain(exc: HttpError) -> str:
+    message = _error_text(exc.body)
     if exc.status == 401:
         return message or "The PQC platform does not accept this API key (rotated or revoked?)"
     if exc.status == 413:
@@ -124,4 +150,6 @@ def _explain(exc: HttpError) -> str:
         return message or "Too many uploads; the next scan will try again"
     if exc.status == 503:
         return message or "The PQC platform cannot check API keys right now"
-    return (message or str(exc))[:300]
+    if exc.status == 404:
+        return message or "The PQC platform address has no Dashboard upload (is the Dashboard deployed there?)"
+    return (f"HTTP {exc.status}: {message}" if message and exc.status else (message or str(exc)))[:300]

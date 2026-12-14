@@ -19,6 +19,17 @@ The Veloce PQC provider (libveloce-pqc) is compiled from wolfSSL
 ML-KEM / ML-DSA / SHA-3 sources of the same release and distributed as
 object code under the same agreement.
 
+## tree-sitter (qSearch code parsing, compiled into qsearch)
+
+qSearch 1.6.0 parses source code with tree-sitter to tell a use of an
+algorithm from a mention of it (`qsearch/src/syntax.rs`). Compiled into the
+`qsearch` binary, exact versions pinned in `qsearch/Cargo.lock`:
+tree-sitter 0.27.2 and the grammars for Python, JavaScript, TypeScript, Go,
+Java, C#, C, C++, Rust, PHP and Ruby (MIT); with their dependencies regex,
+aho-corasick, memchr, serde_json, streaming-iterator, cc, shlex and
+find-msvc-tools (MIT or Apache-2.0, or Unlicense or MIT). A release must
+carry the MIT notice of each (`cargo about` or the crates' LICENSE files).
+
 ## OpenSSL (optional, post-quantum TLS check)
 
 The desktop post-quantum TLS check runs the OpenSSL 3.5+ command-line program
@@ -49,3 +60,7 @@ vendored.
 schema files (OWASP Foundation, Apache-2.0,
 https://github.com/CycloneDX/specification). They are used by the test suite
 to validate the CBOM files and are not part of any Veloce distribution.
+
+## Public Suffix List
+
+`desktop/veloce_connect/publicsuffix.py` contains the rules of the Public Suffix List (https://publicsuffix.org/, publicsuffix/list commit 79cdcf4501bbcdc632b0d563041d6a1612edfd06), used to group host names seen in network traffic into sites. The list is subject to the terms of the Mozilla Public License, v. 2.0; a copy is at https://mozilla.org/MPL/2.0/. The rules are included unmodified except that comments were removed and internationalized labels are written in their ASCII (punycode) form.

@@ -3,26 +3,27 @@
 // classification, CBOM generation, risk prioritization and reporting.
 // Fully offline; runs outside the FIPS boundary; std-only build.
 mod cbom;
-mod context;
 mod evaluation;
 mod hostinfo;
 mod inventory;
 mod json;
+mod keys;
 mod patterns;
 mod sha256;
+mod syntax;
 mod system;
 mod wincng;
 mod workbook;
 mod x509;
 
 use json::J;
-use patterns::{find_matches, PATTERNS, SOURCE_EXTS};
+use patterns::{comment_start, comment_style, in_test_name, matches, message_spans, supersedes, Comments, Docstrings, PATTERNS, SOURCE_EXTS, SOURCE_NAMES};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const VERSION: &str = "1.4.0";
+const VERSION: &str = "1.6.0";
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 // Bytes read from a file of unknown type to decide whether it is PEM text.
 const SNIFF_BYTES: usize = 8192;
@@ -86,6 +87,7 @@ const REPORT_FILE_NAMES: &[&str] = &[
     "findings.json", "findings.csv", "cbom.cdx.json", "m2302-inventory.json", "evaluation.json",
     "executive-summary.txt", "workbook-discovery-findings.csv", "workbook-scanning-log.csv",
     "qsearch-run.log", "cbom.qsearch.cdx.json", "scan-summary.txt", "changes.json", "tls-check.json",
+    "network-discovery.json", "signature-check.json",
 ];
 const REPORT_DIR_THRESHOLD: usize = 3;
 
@@ -675,7 +677,11 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let is_source = SOURCE_EXTS.contains(&ext.as_str());
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let is_source = SOURCE_EXTS.contains(&ext.as_str()) || SOURCE_NAMES.contains(&name.as_str());
     let is_pem = PEM_EXTS.contains(&ext.as_str());
     if !is_source && !is_pem && SKIP_EXTS.contains(&ext.as_str()) {
         stats.skipped_irrelevant += 1;
@@ -710,81 +716,253 @@ fn scan_file(path: &Path, findings: &mut Vec<Finding>, stats: &mut Stats) {
         return;
     }
     stats.files_scanned += 1;
-
-    // Certificate collector: any text file containing PEM blocks.
-    if text.contains("-----BEGIN CERTIFICATE-----") {
-        scan_pem_certs(path, &text, findings);
-    }
-
-    // Names are matched in source files, in certificate files, and in any
-    // file holding a PEM private key (server.key, a key without extension).
-    if !is_source && !matches!(ext.as_str(), "pem" | "crt" | "cer") && !text.contains("PRIVATE KEY-----") {
-        return;
-    }
-
     let observed = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or_else(now);
-    let mut comments = context::CommentScanner::new(context::family(&ext));
-    for (lineno, line) in text.lines().enumerate() {
-        let matches = find_matches(line);
-        let mask = comments.scan(line, !matches.is_empty());
-        // One finding per pattern and line; a name both used and mentioned
-        // on the same line counts as used.
-        let mut seen: Vec<(usize, bool)> = Vec::new();
-        for m in &matches {
-            let mention = mask.get(m.start).copied().unwrap_or(false);
-            match seen.iter_mut().find(|(p, _)| *p == m.pattern) {
-                Some(entry) => entry.1 &= mention,
-                None => seen.push((m.pattern, mention)),
-            }
+
+    // Certificate collector (x509.rs: subject, issuer, validity, key, for the
+    // inventory and the CBOM): any text file containing PEM certificates.
+    if text.contains("-----BEGIN CERTIFICATE-----") {
+        scan_pem_certs(path, &text, findings);
+    }
+    // Key collector (keys.rs): private and public keys identified by their
+    // structure (PKCS#8, PKCS#1, SEC1, DSA, SPKI, OpenSSH), in any text file.
+    for k in keys::collect(&text) {
+        if k.kind != keys::Kind::Certificate {
+            findings.push(key_finding(path, &k, observed));
         }
-        for (index, mention) in seen {
-            let p = &PATTERNS[index];
-            // Key material only with the PEM armour ("-----BEGIN RSA PRIVATE
-            // KEY"): the bare words in code or a pattern list are no key.
-            if p.service == "key material at rest" && !line.contains("-----BEGIN") {
+    }
+
+    if !is_source {
+        return;
+    }
+
+    // Only patterns whose needle occurs somewhere in the file are tried on
+    // each line. ASCII lower-casing keeps byte offsets and line breaks.
+    let lower_text = text.to_ascii_lowercase();
+    let lock_file = patterns::LOCK_FILES.contains(&name.as_str());
+    let candidates: Vec<&patterns::Pattern> = PATTERNS
+        .iter()
+        .filter(|p| !(lock_file && p.classification == patterns::QS))
+        .filter(|p| if p.any_case { lower_text.contains(p.needle) } else { text.contains(p.needle) })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+
+    let style = comment_style(&ext, &name);
+    // A call left open at the end of a line, as in
+    //   ECDsa.Create(
+    //       ECCurve.NamedCurves.nistP256);
+    // continues on the next: the findings it made there, so the next line can
+    // report the same use once.
+    let mut open_call: Vec<usize> = Vec::new();
+    let python = ext == "py" || ext == "pyi";
+    let mut docstrings = Docstrings::default();
+    // A real parse, where the language is supported: it decides what each
+    // match sits in. The line rules below remain for other files and for
+    // spans the parse cannot read.
+    let parsed = syntax::parse(&ext, &name, &text);
+    let mut xml_comments = patterns::XmlComments::default();
+    for (lineno, (line, lower)) in text.lines().zip(lower_text.lines()).enumerate() {
+        let base = line.as_ptr() as usize - text.as_ptr() as usize;
+        let comment = if style == Comments::Xml { xml_comments.line(line) } else { comment_start(line, style) };
+        // A Python docstring is documentation, like a comment.
+        let docstring = python && docstrings.line(line);
+        let carried = std::mem::take(&mut open_call);
+        // One finding per algorithm per line; a match in code outranks one
+        // in a comment on the same line.
+        let mut hits: Vec<(&patterns::Pattern, bool)> = Vec::new();
+        // Text of messages in strings ("[RSA-2048 DISPATCH] Verified") is a
+        // mention, like a comment, not a use.
+        let messages = message_spans(line, comment.unwrap_or(line.len()));
+        let in_message = |i: usize| messages.iter().any(|&(s, e)| i >= s && i < e);
+        // Why a match is a mention and not a use, by algorithm.
+        let mut mention: Vec<(&str, &str)> = Vec::new();
+        for &p in &candidates {
+            let at = matches(p, line, lower);
+            if at.is_empty() {
                 continue;
             }
+            // What each match sits in. In code: not in a comment, docstring
+            // or message, and not only part of a test's name (TestEd25519Verify).
+            let line_role = |i: usize| -> syntax::Role {
+                let by_line = if docstring || comment.map_or(false, |c| i >= c) {
+                    syntax::Role::Comment
+                } else if in_message(i) {
+                    syntax::Role::Message
+                } else if in_test_name(line, i, p.needle.len()) {
+                    syntax::Role::TestName
+                } else {
+                    syntax::Role::Code
+                };
+                match parsed.as_ref().and_then(|s| s.role(base + i, base + i + p.needle.len())) {
+                    // The parse knows comments and strings exactly; the line
+                    // rules can still find a message or a test name in code.
+                    Some(syntax::Role::Code) if matches!(by_line, syntax::Role::Message | syntax::Role::TestName) => by_line,
+                    Some(r) => r,
+                    None => by_line,
+                }
+            };
+            let roles: Vec<syntax::Role> = at.iter().map(|&i| line_role(i)).collect();
+            let in_code = roles.contains(&syntax::Role::Code);
+            if !in_code {
+                mention.push((p.algorithm, roles[0].why()));
+            }
+            match hits.iter_mut().find(|(h, _)| h.algorithm == p.algorithm) {
+                Some(hit) => hit.1 |= in_code,
+                None => hits.push((p, in_code)),
+            }
+        }
+        // Drop a match that another match on the line already reports. A match
+        // in code is only ever replaced by one that is also in code, so a
+        // call is never hidden behind a comment on the same line.
+        let mut service: Vec<&str> = hits.iter().map(|(h, _)| h.service).collect();
+        let mut keep = vec![true; hits.len()];
+        for (i, (h, in_code)) in hits.iter().enumerate() {
+            let by = (0..hits.len()).find(|&j| supersedes(hits[j].0.algorithm, h.algorithm) && (hits[j].1 || !in_code));
+            if let Some(j) = by {
+                keep[i] = false;
+                // "ecdsa.GenerateKey" says signature; the curve beside it does
+                // not say which, so the kept finding takes the narrower service.
+                if hits[j].0.service == patterns::KE_SIG && h.service != patterns::KE_SIG {
+                    service[j] = h.service;
+                }
+            }
+        }
+        // The open call from the line before: a finding there that a match in
+        // code here reports more exactly is dropped, and this one takes its
+        // narrower service.
+        let mut dropped: Vec<usize> = Vec::new();
+        for &f in &carried {
+            let prev = &findings[f];
+            let by = (0..hits.len()).find(|&j| keep[j] && hits[j].1 && supersedes(hits[j].0.algorithm, &prev.algorithm));
+            if let Some(j) = by {
+                if hits[j].0.service == patterns::KE_SIG && prev.service != patterns::KE_SIG {
+                    service[j] = patterns::service_name(&prev.service);
+                }
+                dropped.push(f);
+            }
+        }
+        for f in dropped.into_iter().rev() {
+            findings.remove(f);
+        }
+        let code = comment.map_or(line, |c| &line[..c]).trim_end();
+        let continues = code.ends_with('(') || code.ends_with(',');
+        for (((p, in_code), keep), service) in hits.into_iter().zip(keep).zip(service) {
+            if !keep {
+                continue;
+            }
+            if continues && in_code {
+                open_call.push(findings.len());
+            }
+            let low = !in_code || style == Comments::Document;
             let excerpt = line.trim().chars().take(160).collect::<String>();
-            let (classification, risk, provenance, confidence, detail) = if mention {
+            let finding = if low {
+                // A mention, not a use: listed apart from the findings and
+                // never counted (Desktop reads "mentioned" in the provenance).
                 stats.mentions += 1;
-                let place = if comments.is_documentation() { "documentation" } else { "a comment" };
-                (
-                    "context",
-                    "info",
-                    format!("mentioned in {}", place),
-                    "low",
-                    format!("mentioned only (in {}), not used: {}", place, excerpt),
-                )
+                let why = if style == Comments::Document {
+                    "documentation"
+                } else {
+                    mention.iter().find(|(a, _)| *a == p.algorithm).map_or("comment or documentation", |(_, w)| *w)
+                };
+                Finding {
+                    classification: "context".to_string(),
+                    risk: "info".to_string(),
+                    provenance: format!("mentioned in {}", why),
+                    confidence: "low".to_string(),
+                    detail: format!("mentioned only ({}), not used: {}", why, excerpt),
+                    ..Default::default()
+                }
             } else {
-                (
-                    p.classification,
-                    p.risk,
-                    "statically detected".to_string(),
-                    "medium",
-                    format!("pattern \"{}\": {}", p.needle, excerpt),
-                )
+                Finding {
+                    classification: p.classification.to_string(),
+                    risk: p.risk.to_string(),
+                    provenance: "statically detected".to_string(),
+                    confidence: "medium".to_string(),
+                    detail: format!("pattern \"{}\": {}", p.needle, excerpt),
+                    ..Default::default()
+                }
             };
             findings.push(Finding {
                 asset: path.display().to_string(),
                 algorithm: p.algorithm.to_string(),
-                service: p.service.to_string(),
-                classification: classification.to_string(),
-                risk: risk.to_string(),
+                service: service.to_string(),
                 evidence: format!("{}:{}", path.display(), lineno + 1),
-                detail,
-                provenance,
-                confidence: confidence.to_string(),
                 last_observed: observed,
                 collector: "source".to_string(),
-                ..Default::default()
+                ..finding
             });
         }
     }
+}
+
+fn key_finding(path: &Path, k: &keys::KeyFinding, observed: u64) -> Finding {
+    let readable = !k.algorithm.starts_with("Private key (encrypted")
+        && !k.algorithm.starts_with("X.509 certificate (unrecognized");
+    let classification = if keys::is_post_quantum(&k.algorithm) {
+        "pqc-ready"
+    } else if readable {
+        "quantum-vulnerable"
+    } else {
+        "context"
+    };
+    let risk = match (classification, k.kind) {
+        ("quantum-vulnerable", keys::Kind::PrivateKey) => "high",
+        ("quantum-vulnerable", _) => "medium",
+        (_, keys::Kind::PrivateKey) => "medium",
+        _ => "info",
+    };
+    let (service, evidence, detail) = match k.kind {
+        keys::Kind::Certificate => (
+            "authentication (X.509 certificate)",
+            format!("sha256:{}", k.fingerprint.clone().unwrap_or_default()),
+            format!("PEM certificate in {}", path.display()),
+        ),
+        keys::Kind::PrivateKey => (
+            "key material at rest",
+            format!("{}:{}", path.display(), k.line),
+            format!("{} in {}", k.format, path.display()),
+        ),
+        keys::Kind::PublicKey => (
+            "public key material",
+            format!("{}:{}", path.display(), k.line),
+            format!("{} in {}", k.format, path.display()),
+        ),
+    };
+    Finding {
+        asset: path.display().to_string(),
+        algorithm: k.algorithm.clone(),
+        service: service.to_string(),
+        classification: classification.to_string(),
+        risk: risk.to_string(),
+        evidence,
+        detail,
+        provenance: "directly observed".to_string(),
+        confidence: "high".to_string(),
+        last_observed: observed,
+        collector: "source".to_string(),
+        key_bits: key_bits_of(&k.algorithm),
+        ..Default::default()
+    }
+}
+
+/// The key length in a key's algorithm label: "RSA-3072" is 3072,
+/// "ECDSA/ECDH P-384" is 384, "Ed25519" 255; 0 when the label has none.
+fn key_bits_of(algorithm: &str) -> u32 {
+    if let Some(bits) = algorithm.strip_prefix("RSA-").or_else(|| algorithm.strip_prefix("DSA-")) {
+        return bits.split(|c: char| !c.is_ascii_digit()).next().and_then(|b| b.parse().ok()).unwrap_or(0);
+    }
+    for (curve, bits) in [("P-256", 256), ("P-384", 384), ("P-521", 521), ("Ed25519", 255), ("Ed448", 448)] {
+        if algorithm.contains(curve) {
+            return bits;
+        }
+    }
+    0
 }
 
 fn b64_decode(input: &str) -> Option<Vec<u8>> {
@@ -858,6 +1036,30 @@ fn scan_pem_certs(path: &Path, text: &str, findings: &mut Vec<Finding>) {
 // One finding for one DER certificate. The public key algorithm, its length
 // and the validity come from the certificate structure; a certificate the
 // reader cannot follow falls back to the OID search.
+/// A certificate's key the way the key collector names it: "RSA-3072",
+/// "ECDSA/ECDH P-384", "DSA-2048", so a certificate and its key file read the
+/// same. Curves without a NIST name keep x509.rs's name (brainpoolP256r1);
+/// a curve x509.rs knows only by number is left out of the label.
+fn certificate_label(c: &x509::CertInfo, der: &[u8]) -> String {
+    let nist = match c.curve.as_str() {
+        "secp256r1" | "prime256v1" => Some("P-256"),
+        "secp384r1" => Some("P-384"),
+        "secp521r1" => Some("P-521"),
+        _ => None,
+    };
+    match c.key_algorithm.as_str() {
+        "RSA" if c.key_bits > 0 => format!("RSA-{}", c.key_bits),
+        "DSA" => keys::certificate(der).filter(|l| l.starts_with("DSA-")).unwrap_or_else(|| c.key_algorithm.clone()),
+        "EC (ECDSA/ECDH)" => match nist {
+            Some(n) => format!("ECDSA/ECDH {}", n),
+            None if c.curve == "1.2.156.10197.1.301" => "SM2".to_string(),
+            None if !c.curve.is_empty() && !c.curve.contains('.') => format!("ECDSA/ECDH {}", c.curve),
+            None => c.key_algorithm.clone(),
+        },
+        _ => c.key_algorithm.clone(),
+    }
+}
+
 pub fn certificate_finding(
     der: &[u8],
     asset: String,
@@ -875,7 +1077,7 @@ pub fn certificate_finding(
                 .iter()
                 .any(|p| c.key_algorithm.starts_with(p));
             (
-                c.key_algorithm.clone(),
+                certificate_label(c, der),
                 if pqc { "pqc-ready" } else { "quantum-vulnerable" },
             )
         }
@@ -1065,10 +1267,27 @@ fn write_summary(
     summary.push_str("Lightrider Inc | Veloce PQC SDK\n\n");
     summary.push_str(&format!("Scan root: {}\n", scope));
     summary.push_str(&format!("Files scanned: {}\n", files));
-    summary.push_str(&format!("Total findings: {}\n", findings.len()));
+    // Same count as the app and scan-summary.txt: mentions in comments, docs,
+    // messages or test names are listed in findings.json but not counted.
+    let mentioned = findings
+        .iter()
+        .filter(|f| f.provenance.starts_with("mentioned"))
+        .count();
+    summary.push_str(&format!("Findings: {}\n", findings.len() - mentioned));
+    if mentioned > 0 {
+        summary.push_str(&format!(
+            "Only mentioned (comments, docs, messages, test names; not counted): {} (findings.json lists all {})\n",
+            mentioned,
+            findings.len()
+        ));
+    }
     summary.push_str(&format!("Quantum-vulnerable findings: {}\n", qv));
     summary.push_str(&format!("High-risk findings: {}\n", high));
     summary.push_str(&format!("PQC-ready findings: {}\n", ready));
+    summary.push_str(&format!(
+        "Quantum-safe findings: {} (AES, SHA-2, SHA-3, HMAC, key derivation; listed, not counted as risk)\n",
+        findings.iter().filter(|f| f.classification == "quantum-safe").count()
+    ));
     summary.push_str(&format!(
         "PQC readiness: {}\n",
         match eval.readiness_percent {

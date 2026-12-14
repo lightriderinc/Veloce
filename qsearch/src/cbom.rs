@@ -289,6 +289,13 @@ pub fn describe(label: &str, bits: u32, hint: &str) -> Alg {
             a.oid = if lower == "ed448" { "1.3.101.113" } else { "1.3.101.112" }.to_string();
             a
         }
+        // DH-2048 etc.: the group size from the network discovery (SSH groups).
+        _ if lower.starts_with("dh-") && lower[3..].parse::<u32>().is_ok() => {
+            let size = lower[3..].parse::<u32>().unwrap_or(0);
+            let mut a = with_bits(alg("DH", "key-agree"), "DH", size);
+            a.functions = &["keygen"];
+            a
+        }
         "dh" => {
             let mut a = with_bits(alg("DH", "key-agree"), "DH", bits);
             a.functions = &["keygen"];
@@ -360,6 +367,16 @@ pub fn describe(label: &str, bits: u32, hint: &str) -> Alg {
             a.quantum = Some(3);
             a
         }
+        // OpenSSH's NTRU Prime hybrid (sntrup761x25519-sha512), seen by the
+        // network discovery. Post-quantum but not NIST-standardized, so no
+        // NIST security level is claimed.
+        "sntrup761x25519 hybrid" => {
+            let mut a = alg("sntrup761x25519", "kem");
+            a.parameter_set = "761".to_string();
+            a.functions = &["keygen", "encapsulate", "decapsulate"];
+            a
+        }
+        _ if named(key, bits).is_some() => named(key, bits).unwrap(),
         _ => {
             for (prefix, primitive) in [("ML-KEM", "kem"), ("ML-DSA", "signature")] {
                 if let Some(set) = key.strip_prefix(prefix).and_then(|r| r.strip_prefix('-')) {
@@ -377,6 +394,133 @@ pub fn describe(label: &str, bits: u32, hint: &str) -> Alg {
             a
         }
     }
+}
+
+// The names qSearch 1.6.0 adds: key sizes in the label ("RSA-3072",
+// "DSA-2048"), JWT algorithms, and quantum-safe cryptography (AES, SHA-2,
+// SHA-3, HMAC, key derivation), which is listed but never counted as risk.
+// Security levels: classical bits, and the NIST post-quantum category
+// (AES-128 = 1, SHA-256 collisions = 2, AES-192 = 3, SHA-384 = 4,
+// AES-256 = 5); none where the strength depends on a key or setting.
+fn named(label: &str, bits: u32) -> Option<Alg> {
+    let lower = label.to_lowercase();
+    let size = |prefix: &str| lower.strip_prefix(prefix).and_then(|r| r.parse::<u32>().ok());
+    if let Some(n) = size("rsa-") {
+        return Some(rsa(n));
+    }
+    if let Some(n) = size("dsa-") {
+        let mut a = with_bits(alg("DSA", "signature"), "DSA", n);
+        a.functions = &["sign", "verify"];
+        a.oid = "1.2.840.10040.4.1".to_string();
+        return Some(a);
+    }
+    // JWT: RS = RSASSA-PKCS1-v1_5, PS = RSASSA-PSS, ES = ECDSA, each with SHA-2.
+    if let Some(jwt) = lower.split("(jwt ").nth(1).map(|r| r.trim_end_matches(')')) {
+        let hash = match &jwt[jwt.len().saturating_sub(3)..] {
+            "256" => "SHA-256",
+            "384" => "SHA-384",
+            "512" => "SHA-512",
+            _ => "",
+        };
+        if jwt.starts_with("es") {
+            let mut a = ec("ECDSA", "signature", curve_name(&lower));
+            if !hash.is_empty() {
+                a.name = format!("{}-{}", a.name, hash);
+            }
+            return Some(a);
+        }
+        let family = if jwt.starts_with("ps") { "RSASSA-PSS" } else { "RSASSA-PKCS1-1.5" };
+        let mut a = with_bits(alg(family, "signature"), family, bits);
+        if !hash.is_empty() {
+            a.name = format!("{}-{}", a.name, hash);
+        }
+        a.functions = &["sign", "verify"];
+        return Some(a);
+    }
+    let symmetric = |name: &str, primitive: &'static str, key: Option<u32>, quantum: Option<u32>| {
+        let mut a = alg(name, primitive);
+        a.functions = &["encrypt", "decrypt"];
+        a.classical = key;
+        a.quantum = quantum;
+        if let Some(k) = key {
+            if name.starts_with("AES") {
+                a.parameter_set = k.to_string();
+            }
+        }
+        a
+    };
+    let digest = |name: &str, primitive: &'static str, classical: Option<u32>, quantum: Option<u32>| {
+        let mut a = alg(name, primitive);
+        a.functions = &["digest"];
+        a.classical = classical;
+        a.quantum = quantum;
+        a
+    };
+    let a = match lower.as_str() {
+        "aes" => symmetric("AES", "block-cipher", None, None),
+        "aes-128" => symmetric("AES-128", "block-cipher", Some(128), Some(1)),
+        "aes-192" => symmetric("AES-192", "block-cipher", Some(192), Some(3)),
+        "aes-256" => symmetric("AES-256", "block-cipher", Some(256), Some(5)),
+        "chacha20" => symmetric("ChaCha20", "stream-cipher", Some(256), Some(5)),
+        "des" => symmetric("DES", "block-cipher", Some(56), Some(0)),
+        "rc2" => symmetric("RC2", "block-cipher", None, Some(0)),
+        "sha-1" => {
+            let mut a = digest("SHA-1", "hash", Some(63), Some(0));
+            a.oid = "1.3.14.3.2.26".to_string();
+            a
+        }
+        "sha-224" => digest("SHA-224", "hash", Some(112), Some(1)),
+        "sha-256" => digest("SHA-256", "hash", Some(128), Some(2)),
+        "sha-384" => digest("SHA-384", "hash", Some(192), Some(4)),
+        "sha-512" => digest("SHA-512", "hash", Some(256), Some(5)),
+        "sha3-256" => digest("SHA3-256", "hash", Some(128), Some(2)),
+        "sha3-384" => digest("SHA3-384", "hash", Some(192), Some(4)),
+        "sha3-512" => digest("SHA3-512", "hash", Some(256), Some(5)),
+        "shake128" => digest("SHAKE128", "xof", Some(128), Some(2)),
+        "shake256" => digest("SHAKE256", "xof", Some(256), Some(5)),
+        "blake2s" => digest("BLAKE2s", "hash", Some(128), Some(2)),
+        "blake2b" => digest("BLAKE2b", "hash", Some(256), Some(5)),
+        "blake3" => digest("BLAKE3", "hash", Some(128), Some(2)),
+        "hmac" | "hmac-sha256" | "hmac-sha384" | "hmac-sha512" => {
+            let name = if lower == "hmac" { "HMAC".to_string() } else { format!("HMAC-SHA-{}", &lower[8..]) };
+            let mut a = alg(&name, "mac");
+            a.functions = &["tag", "verify"];
+            a
+        }
+        "hkdf" | "pbkdf2" | "argon2" | "bcrypt" | "scrypt" => {
+            let name = match lower.as_str() {
+                "hkdf" => "HKDF",
+                "pbkdf2" => "PBKDF2",
+                "argon2" => "Argon2",
+                "bcrypt" => "bcrypt",
+                _ => "scrypt",
+            };
+            let mut a = alg(name, "kdf");
+            a.functions = &["keyderive"];
+            a
+        }
+        "rsa/ec (library keygen)" => {
+            let mut a = alg("RSA/EC", "pke");
+            a.functions = &["keygen"];
+            a.quantum = Some(0);
+            a
+        }
+        "slh-dsa (sphincs+)" => {
+            let mut a = alg("SPHINCS+", "signature");
+            a.functions = &["keygen", "sign", "verify"];
+            a
+        }
+        "sm2" => {
+            let mut a = alg("SM2", "pke");
+            a.curve = "SM2".to_string();
+            a.functions = &["keygen", "sign", "verify", "encrypt", "decrypt"];
+            a.classical = Some(128);
+            a.quantum = Some(0);
+            a
+        }
+        _ => return None,
+    };
+    Some(a)
 }
 
 // Algorithm a certificate was signed with, from its registry-style name.
@@ -950,5 +1094,41 @@ mod tests {
         assert_eq!(describe("ML-KEM-1024", 0, "").primitive, "kem");
         assert_eq!(describe("ML-DSA-87", 0, "").primitive, "signature");
         assert_eq!(describe("ECDSA/ECDH P-384", 0, "").primitive, "pke");
+    }
+
+    /// The network discovery (range scan and traffic) names map to a
+    /// CycloneDX primitive too.
+    #[test]
+    fn network_discovery_names_have_a_primitive() {
+        for label in ["X25519MLKEM768 hybrid", "SecP256r1MLKEM768 hybrid", "SecP384r1MLKEM1024 hybrid",
+                      "sntrup761x25519 hybrid", "X25519", "X448", "ECDH", "ECDSA/ECDH P-256",
+                      "ECDSA/ECDH P-384", "ECDSA/ECDH P-521", "DH", "DH-1024", "DH-2048", "DH-3072",
+                      "DH-4096", "DH-6144", "DH-8192", "RSA", "RSA-2048", "DSA", "Ed25519", "Ed448",
+                      "ML-KEM-768", "ML-KEM-1024", "ML-DSA-65"] {
+            let a = describe(label, 0, "");
+            assert_ne!(a.primitive, "unknown", "{} has no primitive", label);
+        }
+    }
+
+    /// Every algorithm a pattern or the key collector can report has a
+    /// CycloneDX primitive: AQtive Guard maps components by primitive, so
+    /// "unknown" would be left out of its inventory.
+    #[test]
+    fn every_reported_algorithm_has_a_primitive() {
+        let mut names: Vec<String> = crate::patterns::PATTERNS
+            .iter()
+            .filter(|p| p.classification != "context")
+            .map(|p| p.algorithm.to_string())
+            .collect();
+        for extra in ["RSA-1024", "RSA-2048", "RSA-3072", "RSA-4096", "DSA-1024", "DSA-2048", "DSA-3072",
+                      "ECDSA/ECDH P-256", "ECDSA/ECDH P-384", "ECDSA/ECDH P-521", "ECDSA/ECDH secp256k1",
+                      "ECDSA/ECDH brainpoolP256r1", "SM2", "Ed25519", "Ed448", "X25519", "X448",
+                      "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "ML-KEM-768", "SLH-DSA"] {
+            names.push(extra.to_string());
+        }
+        names.sort();
+        names.dedup();
+        let unknown: Vec<&String> = names.iter().filter(|n| describe(n, 0, "").primitive == "unknown").collect();
+        assert!(unknown.is_empty(), "no CBOM primitive for: {:?}", unknown);
     }
 }

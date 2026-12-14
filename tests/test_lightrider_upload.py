@@ -81,3 +81,29 @@ def test_destination_uses_the_activated_cloud_key(tmp_path, monkeypatch):
     assert desktop._platform_api_key() == "lr_test_" + "d" * 48
     with pytest.raises(ValueError, match="https://"):
         desktop.save_integration("lightrider", {"url": "ftp://x"})
+
+
+def test_error_messages_are_text_whatever_the_server_sends():
+    from desktop.veloce_connect.http import HttpError
+    from desktop.veloce_connect.sinks.lightrider import _explain
+    vercel = HttpError("HTTP 404", 404, '{"error":{"code":"NOT_FOUND","message":"The page could not be found"}}')
+    assert _explain(vercel) == "The page could not be found (NOT_FOUND)"
+    ours = HttpError("HTTP 503", 503, '{"error":"The PQC platform is not set up to check API keys."}')
+    assert _explain(ours) == "The PQC platform is not set up to check API keys."
+    page = HttpError("HTTP 401", 401, "<!doctype html><html><body>Log in to Vercel</body></html>")
+    assert "web page" in _explain(page)
+    assert _explain(HttpError("HTTP 404", 404, "")).startswith("The PQC platform address has no Dashboard")
+    assert _explain(HttpError("HTTP 500", 500, '{"error":"boom"}')) == "HTTP 500: boom"
+
+
+def test_vercel_protected_deployment(monkeypatch):
+    from desktop.veloce_connect.http import HttpError
+    from desktop.veloce_connect.sinks.lightrider import LightriderPlatformSink, _explain
+    body = ('{"message":"Protected by Vercel Authentication","error":{"code":"401","message":"Protected deployment"},'
+            '"protection":{"password_enabled":false,"vercel_auth_enabled":true}}')
+    assert "VELOCE_VERCEL_BYPASS" in _explain(HttpError("HTTP 401", 401, body))
+    key = "lr_test_" + "0" * 48
+    sink = LightriderPlatformSink(key, "https://x.vercel.app", "Veloce Desktop 1.4.0")
+    assert "x-vercel-protection-bypass" not in sink._headers()
+    monkeypatch.setenv("VELOCE_VERCEL_BYPASS", "s3cret")
+    assert sink._headers()["x-vercel-protection-bypass"] == "s3cret"

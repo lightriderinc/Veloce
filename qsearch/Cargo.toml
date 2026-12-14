@@ -1,6 +1,6 @@
 [package]
 name = "qsearch"
-version = "1.4.0"
+version = "1.6.0"
 edition = "2021"
 description = "Veloce qSearch: cryptographic discovery and CBOM engine (Lightrider Inc)"
 license-file = "../LICENSE"
@@ -9,5 +9,23 @@ license-file = "../LICENSE"
 name = "qsearch"
 path = "src/main.rs"
 
+# Parsers for telling uses from mentions (src/syntax.rs). Exact versions, each
+# published at least two weeks before it was adopted.
+[dependencies]
+tree-sitter = "=0.27.2"
+tree-sitter-python = "=0.25.0"
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-go = "=0.25.0"
+tree-sitter-java = "=0.23.5"
+tree-sitter-c-sharp = "=0.24.0"
+tree-sitter-c = "=0.24.2"
+tree-sitter-cpp = "=0.23.4"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-php = "=0.25.1"
+tree-sitter-ruby = "=0.23.1"
+
 [profile.release]
 lto = true
+codegen-units = 1
+strip = true

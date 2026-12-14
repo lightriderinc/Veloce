@@ -192,3 +192,33 @@ def test_saved_reports_and_cboms_are_skipped(tmp_path):
     assert {Path(f["asset"]).name for f in found if f["collector"] == "source"} == {"app-config.json"}
     log = (tmp_path / "out" / "qsearch-run.log").read_text()
     assert "skipped_report_files: 3" in log
+
+
+def test_quantum_safe_is_listed_not_counted(tmp_path):
+    """qSearch 1.6.0: AES, SHA-2 and HMAC are inventoried as quantum-safe and
+    never counted as risk or in the readiness percentage; a comment is a
+    mention, and the code parser tells a log message from a use."""
+    import json, subprocess
+    from desktop.veloce_connect import model
+    (tmp_path / "app.py").write_text(
+        "import hashlib, hmac\n"
+        "from cryptography.hazmat.primitives.ciphers.aead import AESGCM\n"
+        "digest = hashlib.sha256(data).hexdigest()\n"
+        "tag = hmac.new(key, msg, hashlib.sha384)\n"
+        "box = AESGCM(AESGCM.generate_key(bit_length=256))\n"
+        "# TODO: replace rsa.generate_private_key\n"
+        "log.info(\"RSA-2048 key too short\")\n")
+    out = tmp_path / "out"
+    subprocess.run([QSEARCH_BIN, "scan", str(tmp_path), "--out", str(out), "--quiet"], check=True, capture_output=True)
+    doc = json.loads((out / "findings.json").read_text())
+    used = [f for f in doc["findings"] if not f["provenance"].startswith("mentioned")]
+    assert {f["classification"] for f in used} <= {"quantum-safe", "context"}, used
+    assert any(f["classification"] == "quantum-safe" for f in used)
+    mentions = [f for f in doc["findings"] if f["provenance"].startswith("mentioned")]
+    assert sorted((f["algorithm"], f["provenance"]) for f in mentions) == [
+        ("RSA", "mentioned in comment or documentation"), ("RSA-2048", "mentioned in text in a message")]
+    ev = json.loads((out / "evaluation.json").read_text())
+    assert ev["counts"]["quantum_vulnerable"] == 0 and ev["counts"]["quantum_safe"] >= 3
+    run = model.load_run(out)
+    assert run.summary()["quantum_safe"] == ev["counts"]["quantum_safe"]
+    assert run.readiness_percent == 0 and run.summary()["quantum_vulnerable"] == 0
