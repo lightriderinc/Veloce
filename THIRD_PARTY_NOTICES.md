@@ -64,3 +64,21 @@ to validate the CBOM files and are not part of any Veloce distribution.
 ## Public Suffix List
 
 `desktop/veloce_connect/publicsuffix.py` contains the rules of the Public Suffix List (https://publicsuffix.org/, publicsuffix/list commit 79cdcf4501bbcdc632b0d563041d6a1612edfd06), used to group host names seen in network traffic into sites. The list is subject to the terms of the Mozilla Public License, v. 2.0; a copy is at https://mozilla.org/MPL/2.0/. The rules are included unmodified except that comments were removed and internationalized labels are written in their ASCII (punycode) form.
+
+## Fonts (desktop interface)
+
+The desktop interface bundles WOFF2 copies of these typefaces in
+`desktop/static/fonts/`, all licensed under the SIL Open Font License,
+Version 1.1 (https://openfontlicense.org):
+
+- **IBM Plex Sans** (variable) and **IBM Plex Mono** (Regular).
+  Copyright © 2017 IBM Corp. with Reserved Font Name "Plex".
+  License: `desktop/static/fonts/OFL-IBM-Plex.txt`.
+- **Science Gothic** (variable).
+  Copyright 2024 Font Detective LLC
+  (https://github.com/googlefonts/science-gothic).
+  License: `desktop/static/fonts/OFL-Science-Gothic.txt`.
+
+The license files ship with the fonts in every desktop release, which
+includes the whole `desktop/static` folder. The fonts are not sold on their
+own.

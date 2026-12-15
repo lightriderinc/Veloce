@@ -3251,6 +3251,12 @@ class DesktopHandler(BaseHTTPRequestHandler):
             "/app.js": ("desktop/static/app.js", "application/javascript; charset=utf-8"),
             "/styles.css": ("desktop/static/styles.css", "text/css; charset=utf-8"),
             "/favicon.svg": ("desktop/static/favicon.svg", "image/svg+xml"),
+            "/fonts/IBMPlexSans-VariableFont_wdth,wght.woff2":
+                ("desktop/static/fonts/IBMPlexSans-VariableFont_wdth,wght.woff2", "font/woff2"),
+            "/fonts/ScienceGothic-VariableFont_CTRS,slnt,wdth,wght.woff2":
+                ("desktop/static/fonts/ScienceGothic-VariableFont_CTRS,slnt,wdth,wght.woff2", "font/woff2"),
+            "/fonts/IBMPlexMono-Regular.woff2":
+                ("desktop/static/fonts/IBMPlexMono-Regular.woff2", "font/woff2"),
         }
         item = files.get(request_path)
         if item is None:
