@@ -615,3 +615,22 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--lr-red);
 /* Folded panels are the same height whether open or closed */
 .fold.network-panel, .fold.endpoints-panel { padding-bottom: 10px; }
 .fold:not([open]) > summary { padding-bottom: 14px; }
+
+/* Flat hierarchy: borders and whitespace, no shadows or nested boxes */
+.panel, .hero-card, .scan-hero, .metric-card { box-shadow: none; }
+.primary-button, .primary-button:hover:not(:disabled) { box-shadow: none; transform: none; }
+.metric-card::before { display: none; }
+.metric-card small:empty { display: none; }
+#qsearch-active > .hero-card { padding: 4px 0 18px; border: 0; border-radius: 0; background: none; }
+.change-stat { padding: 0 0 0 16px; border-radius: 0; border-left: 1px solid var(--line); background: none; }
+.change-stat:first-child { padding-left: 0; border-left: 0; }
+.network-box { padding: 0; border: 0; border-radius: 0; background: none; }
+.fold-intro { justify-content: flex-end; }
+.migrate-actions .field-note:empty { display: none; }
+#migrate-send { margin-left: auto; }
+.docs code { font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--surface-2); }
+.dest-card { padding: 0; border: 0; border-radius: 0; background: none; }
+.tls-trust { margin-top: 14px; }
+.dest-grid:not(:has(.dest-card:not(.hidden))) { display: none; }
+.dest-picker { margin-bottom: 0; }
+.dest-picker:has(#migrate-target option:checked:not([value=""])) #migrate-auto { display: none; }

@@ -152,12 +152,12 @@
               </div>
               <dl class="schedule-facts">
                 <div><dt>Background</dt><dd><span id="schedule-background" class="flow-state off">Checking</span></dd></div>
-                <div><dt>Last scan</dt><dd id="schedule-last">—</dd></div>
+                <div class="hidden"><dt>Last scan</dt><dd id="schedule-last">—</dd></div>
                 <div><dt>Next scan</dt><dd id="schedule-next">—</dd></div>
                 <div id="wake-row"><dt>While asleep</dt><dd><label class="check"><input type="checkbox" id="schedule-wake"> Wake the computer to scan when it is plugged in</label></dd></div>
                 <div><dt>Reports kept</dt><dd class="keep-row"><input id="keep-reports" type="number" min="2" max="500" step="1" inputmode="numeric" aria-label="Reports kept"><button id="keep-save" class="quiet-button inline">Save</button><small id="keep-size"></small></dd></div>
               </dl>
-              <p id="schedule-note" class="field-note">Each scan is saved as a dated report.</p>
+              <p id="schedule-note" class="field-note hidden"></p>
             </article>
 
           </div>
@@ -173,7 +173,7 @@
               <article class="metric-card"><span class="metric-label">PQC readiness</span><strong id="readiness-value">—</strong><small id="readiness-detail"></small></article>
               <article class="metric-card danger"><span class="metric-label">Quantum-vulnerable</span><strong id="vulnerable-count">0</strong><small id="vulnerable-detail"></small></article>
               <article class="metric-card danger"><span class="metric-label">Migrate first (P1)</span><strong id="p1-count">0</strong><small id="priority-detail"></small></article>
-              <article class="metric-card success"><span class="metric-label">PQC-ready</span><strong id="pqc-count">0</strong><small id="pqc-detail">Findings</small></article>
+              <article class="metric-card success"><span class="metric-label">PQC-ready</span><strong id="pqc-count">0</strong><small id="pqc-detail"></small></article>
             </div>
 
             <article id="changes-panel" class="panel changes-panel hidden">
@@ -230,7 +230,6 @@
               <div class="migrate-head">
                 <div>
                   <h3>Export CBOM</h3>
-                  <p class="muted">Send this scan's CycloneDX 1.6 CBOM and findings to another tool.</p>
                 </div>
                 <button id="migrate-toggle" class="primary-button" aria-expanded="false" aria-controls="migrate-body">Export</button>
               </div>
@@ -362,7 +361,7 @@
                   </section>
                 </div>
                 <div class="migrate-actions">
-                  <span id="migrate-status" class="field-note">Choose a destination.</span>
+                  <span id="migrate-status" class="field-note"></span>
                   <button id="migrate-send" class="primary-button" disabled>Send</button>
                 </div>
               </div>
@@ -371,7 +370,6 @@
 
             <details id="network-panel" class="panel network-panel fold">
               <summary><h3>Network discovery</h3><span id="network-note" class="tag">Not run yet</span></summary>
-              <p class="field-note endpoints-intro">TLS and SSH servers on the network, and the handshakes in live traffic.</p>
               <div class="dest-picker">
                 <label for="net-mode">Discovery</label>
                 <select id="net-mode" class="select">
@@ -403,7 +401,7 @@
                     <button id="net-save" class="quiet-button inline">Save</button>
                     <button id="net-scan" class="primary-button">Scan range</button>
                   </div>
-                  <p class="field-note">Reads each server's TLS or SSH handshake. Scan only networks you are authorized to scan.</p>
+                  <p class="field-note">Scan only networks you are authorized to scan.</p>
                 </section>
               </div>
               <div id="net-job" class="network-job hidden" aria-live="polite">
@@ -434,19 +432,16 @@
 
             <details id="endpoints-panel" class="panel endpoints-panel fold">
               <summary><h3>External endpoints (TLS)</h3><span id="tls-note" class="tag"></span></summary>
-              <div class="fold-intro">
-                <p class="field-note endpoints-intro">Checks servers for post-quantum TLS: key exchange, signature, certificate chain and policy.</p>
-                <button id="tls-check" class="secondary-button">Check now</button>
-              </div>
               <div class="tls-trust">
                 <label>Policy <select id="tls-profile" aria-label="Policy"></select></label>
                 <label class="tls-ca">Trusted CA file <input id="tls-ca-file" placeholder="Optional: a .pem file for a private or outside CA" spellcheck="false" autocomplete="off" aria-label="Trusted CA file"></label>
                 <button id="tls-trust-save" class="quiet-button inline">Save</button>
               </div>
-              <p id="tls-tool" class="field-note"></p>
+              <p id="tls-tool" class="field-note hidden"></p>
               <form id="tls-add" class="path-row compact">
                 <input id="tls-endpoint" placeholder="www.example.com or host:8443" spellcheck="false" autocomplete="off" aria-label="Host name">
                 <button type="submit" class="secondary-button">Add</button>
+                <button id="tls-check" type="button" class="secondary-button">Check now</button>
               </form>
               <ul id="tls-endpoints" class="folder-list endpoint-list"></ul>
               <p id="tls-checked" class="field-note"></p>
@@ -608,9 +603,6 @@
 
           <h3>Scan schedule</h3>
           <p>Turn on the switch and choose how often to scan. Scans then also run while Veloce is closed. <strong>Reports kept</strong> sets how many report folders are kept; older ones are deleted.</p>
-
-          <h3>Not covered</h3>
-          <p>Files larger than 4 MB, binary files and archives are skipped and counted in qsearch-run.log. Anything Veloce could not read is listed under <strong>Not covered</strong>.</p>
         </article>
       </section>
     </main>

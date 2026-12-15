@@ -328,15 +328,9 @@ function renderFolders(folders, skipped = [], auto = null) {
   item.className = "auto-skip";
   const label = document.createElement("span"); label.className = "folder-path auto-skip-label";
   const title = document.createElement("span"); title.textContent = "Veloce's own folders and earlier reports";
-  const detail = document.createElement("small");
-  const parts = [];
-  if (auto && auto.veloce) parts.push(`${auto.veloce} Veloce folder${auto.veloce === 1 ? "" : "s"}`);
-  if (auto && auto.reports) parts.push(`${auto.reports} report folder${auto.reports === 1 ? "" : "s"}`);
-  if (auto && auto.report_files) parts.push(`${auto.report_files} saved report${auto.report_files === 1 ? "" : "s"} or CBOM${auto.report_files === 1 ? "" : "s"}`);
-  detail.textContent = parts.length ? `Last scan: ${parts.join(", ")}` : "";
   // Which Veloce folders: shown on hover.
   if (auto && auto.veloce_paths && auto.veloce_paths.length) label.title = auto.veloce_paths.join("\n");
-  label.append(title, detail);
+  label.append(title);
   const tag = document.createElement("span"); tag.className = "flow-state off"; tag.textContent = "Skipped automatically";
   item.append(label, tag);
   list.append(item);
@@ -479,9 +473,7 @@ function renderReport(result) {
   const hasScore = typeof readiness === "number";
   setText("readiness-value", hasScore ? `${readiness}%` : "n/a");
   setValueState("readiness-value", hasScore ? (readiness >= 80 ? "good" : (readiness >= 30 ? "warn" : "bad")) : "");
-  setText("readiness-detail", hasScore
-    ? `${counts.pqc_ready || 0} of ${(counts.pqc_ready || 0) + (counts.quantum_vulnerable || 0)} classified findings`
-    : "No classified findings");
+  byId("readiness-detail").textContent = hasScore ? "" : "No classified findings";
   setText("vulnerable-count", counts.quantum_vulnerable || 0);
   setText("vulnerable-detail", `${counts.high_risk || 0} high risk`);
   setText("p1-count", priorities.P1 || 0);
@@ -490,7 +482,7 @@ function renderReport(result) {
   // Quantum-safe cryptography (AES, SHA-2, SHA-3, HMAC, key derivation) is
   // listed for a full inventory but never counted as risk or readiness.
   const safe = counts.quantum_safe || 0;
-  setText("pqc-detail", safe ? `Findings · ${safe} quantum-safe listed` : "Findings");
+  byId("pqc-detail").textContent = safe ? `${safe.toLocaleString()} quantum-safe listed` : "";
 
   const cbom = result.cbom || {};
   const sig = cbom.signature || {};
@@ -498,11 +490,10 @@ function renderReport(result) {
     + (sig.signed ? " · Signed" : ""));
   // Who signed this CBOM (key IDs to compare on the receiving side), or why not.
   const sigNote = byId("cbom-signature");
-  sigNote.classList.toggle("hidden", !sig.signed && !sig.reason);
-  sigNote.textContent = sig.signed
-    ? "Signed: " +
-      (sig.signers || []).map((s) => `${s.algorithm} key ${s.key_id}` + (s.valid === false ? " (INVALID)" : "")).join(" · ")
-    : `Not signed: ${sig.reason || ""}`;
+  const invalid = (sig.signers || []).filter((s) => s.valid === false).map((s) => s.algorithm);
+  const sigProblem = sig.signed ? (invalid.length ? `Signature invalid: ${invalid.join(", ")}` : "") : (sig.reason ? `Not signed: ${sig.reason}` : "");
+  sigNote.classList.toggle("hidden", !sigProblem);
+  sigNote.textContent = sigProblem;
   const cbomBody = byId("cbom-body");
   cbomBody.replaceChildren();
   (result.assets || []).forEach((asset) => {
@@ -522,9 +513,10 @@ function renderReport(result) {
   blind.replaceChildren();
   blindSpots.forEach((item) => blind.append(noteItem(item.asset, item.limitation)));
 
-  let excluded = result.excluded_report_findings ? ` · ${result.excluded_report_findings} in old reports or skipped folders not counted` : "";
-  if (result.mentions) excluded += ` · ${result.mentions} mentions in comments or tests, not counted`;
-  setText("findings-note", (result.findings_truncated ? `First ${result.findings_shown || result.findings.length} of ${result.counts.total}` : String(result.counts.total)) + excluded);
+  const total = Number(result.counts.total || 0).toLocaleString();
+  let excluded = result.excluded_report_findings ? ` · ${Number(result.excluded_report_findings).toLocaleString()} in old reports excluded` : "";
+  if (result.mentions) excluded += ` · ${Number(result.mentions).toLocaleString()} mentions excluded`;
+  setText("findings-note", (result.findings_truncated ? `First ${result.findings_shown || result.findings.length} of ${total}` : `${total} findings`) + excluded);
   const body = byId("findings-body");
   body.replaceChildren();
   result.findings.forEach((finding) => {
@@ -706,8 +698,9 @@ function renderTlsTrust(tls) {
   const ca = byId("tls-ca-file");
   if (document.activeElement !== ca) ca.value = tls.ca_file || "";
   const tool = tls.pqc_tool || {};
+  byId("tls-tool").classList.toggle("hidden", !!tool.available);
   byId("tls-tool").textContent = tool.available
-    ? `Using OpenSSL ${tool.openssl}.`
+    ? ""
     : `Key exchange only: ${tool.reason || "OpenSSL 3.5 not available"}. Install OpenSSL 3.5 or later (or set VELOCE_OPENSSL) for the authentication, chain and policy check.`;
 }
 
@@ -1237,10 +1230,9 @@ function renderNetwork(network) {
   }
   if (mode === "traffic" && network.traffic) {
     const t = network.traffic;
-    parts.push(`Traffic (${t.source}${t.seconds ? `, ${t.seconds} s` : ""}, ${formatWhen(t.captured_unix)}): ` +
-               `${(t.packets || 0).toLocaleString()} packets, ${t.connections} TLS, QUIC or SSH handshakes, ${(t.servers || []).length} servers ` +
-               `on ${new Set((t.servers || []).map((s) => s.site)).size} sites: ` +
-               `${new Set((t.servers || []).filter((s) => s.yours).map((s) => s.site)).size} yours (counted), the rest external (listed only).`);
+    parts.push(`${t.source.charAt(0).toUpperCase()}${t.source.slice(1)}${t.seconds ? `, ${t.seconds} s` : ""}, ${formatWhen(t.captured_unix)} · ` +
+               `${(t.packets || 0).toLocaleString()} packets · ${t.connections} handshakes · ` +
+               `${new Set((t.servers || []).filter((s) => s.yours).map((s) => s.site)).size} sites yours`);
     const d = t.diagnostics || {};
     if (t.note && (!t.connections || d.truncated)) parts.push(t.note);
   }
@@ -1321,7 +1313,7 @@ const DEST_LABELS = {lightrider: "Light Rider PQC platform", splunk: "Splunk", s
 let integrationsLoaded = false;
 let deliveryWasRunning = false;
 
-const MIGRATE_HINT = "Choose a destination.";
+const MIGRATE_HINT = "";
 let integrationTargets = {};
 
 function destCard(target) { return document.querySelector(`.dest-card[data-target="${target}"]`); }
@@ -1382,7 +1374,7 @@ function renderDestState(card, info) {
   else if (last && last.ok) { label = `Sent ${formatAge(last.at_unix) || "just now"}`; state = "good"; }
   setFlowStateEl(card.querySelector(".dest-state"), label, state);
   const lastLine = card.querySelector(".dest-last");
-  lastLine.textContent = last ? `${last.ok ? "Last send" : "Last attempt"} ${formatWhen(last.at_unix)}: ${last.detail}` : "";
+  lastLine.textContent = last ? (last.ok ? last.detail : `Last attempt ${formatWhen(last.at_unix)}: ${last.detail}`) : "";
   lastLine.classList.toggle("value-bad", Boolean(last && last.ok === false));
   card.classList.toggle("ready", Boolean(info.configured));
 }
