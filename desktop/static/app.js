@@ -315,7 +315,7 @@ function renderFolders(folders, skipped = [], auto = null) {
     const item = document.createElement("li");
     item.className = "skipped";
     const path = document.createElement("span"); path.className = "folder-path"; path.textContent = folder;
-    const end = document.createElement("span"); end.className = "endpoint-end";
+    const end = document.createElement("span"); end.className = "folder-end";
     const tag = document.createElement("span"); tag.className = "flow-state off"; tag.textContent = "Skipped";
     const remove = document.createElement("button"); remove.className = "quiet-button inline"; remove.textContent = "Remove";
     remove.addEventListener("click", () => changeFolder("remove", folder, "skip"));
