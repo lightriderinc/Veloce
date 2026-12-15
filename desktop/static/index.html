@@ -533,76 +533,94 @@
 
       <section id="docs-page" class="page">
         <article class="panel docs">
-          <h3>What Veloce does</h3>
-          <p>Veloce finds the cryptography on a computer, shows which of it a quantum computer could break, ranks what to replace first, and saves a signed inventory (CBOM) that other tools can read. Scans run on this computer. Nothing is sent anywhere unless you export it.</p>
+          <section class="docs-section">
+            <h3>What Veloce does</h3>
+            <p class="docs-lead">Veloce finds the cryptography on a computer, shows which of it a quantum computer could break, ranks what to replace first, and saves a signed inventory (CBOM) that other tools can read. Scans run on this computer. Nothing is sent anywhere unless you export it.</p>
+          </section>
 
-          <h3>Getting started</h3>
-          <ol>
-            <li>Enter your Light Rider API key on the qSearch page.</li>
-            <li>Under <strong>Scan scope</strong>, use <strong>Add folder</strong> for the folders or drives to scan, and <strong>Skip folder</strong> for any to leave out.</li>
-            <li>Click <strong>Scan now</strong>. The results appear when the scan ends.</li>
-          </ol>
-          <p>This computer's own settings (crypto libraries, certificate stores, key storage, FIPS policy and TLS settings) are always included. Veloce never scans its own folders or reports.</p>
+          <section class="docs-section">
+            <h3>Getting started</h3>
+            <ol class="docs-steps">
+              <li>Enter your Light Rider API key on the qSearch page.</li>
+              <li>Under <strong>Scan scope</strong>, use <strong>Add folder</strong> for the folders or drives to scan, and <strong>Skip folder</strong> for any to leave out.</li>
+              <li>Click <strong>Scan now</strong>. The results appear when the scan ends.</li>
+            </ol>
+            <p class="docs-note">This computer's own settings (crypto libraries, certificate stores, key storage, FIPS policy and TLS settings) are always included. Veloce never scans its own folders or reports.</p>
+          </section>
 
-          <h3>Reading the results</h3>
-          <dl class="docs-terms">
-            <dt>PQC readiness</dt><dd>The share of quantum-relevant findings that are already post-quantum. Quantum-safe algorithms such as AES-256 and SHA-256 are not counted either way.</dd>
-            <dt>Quantum-vulnerable</dt><dd>Cryptography a quantum computer could break (RSA, elliptic curve, Diffie-Hellman, DSA), and algorithms that are already weak (SHA-1, MD5, DES, 3DES, RC4).</dd>
-            <dt>PQC-ready</dt><dd>Post-quantum cryptography already present: ML-KEM, ML-DSA, SLH-DSA, and hybrid TLS key exchange such as X25519MLKEM768.</dd>
-            <dt>P1</dt><dd>Key exchange and encryption. Replace first: traffic recorded today can be decrypted later. Replacement: ML-KEM-768.</dd>
-            <dt>P2</dt><dd>Signatures and authentication. Replacement: ML-DSA-65.</dd>
-            <dt>P3</dt><dd>Legacy or unconfirmed use. SHA-1 and MD5 become SHA-384; DES, 3DES and RC4 become AES-256-GCM.</dd>
-            <dt>Findings and mentions</dt><dd>A finding is a real use, with its file and line. An algorithm named only in a comment, a message or a test name is a mention: it is listed but not counted.</dd>
-            <dt>Cryptographic assets (CBOM)</dt><dd>The findings grouped by algorithm, certificate, key, library and protocol, with how often each was seen.</dd>
-            <dt>What changed</dt><dd>New and resolved findings since the previous scan, and the change in readiness.</dd>
-          </dl>
-          <p>A finding shows that cryptography is present on the computer. It does not show that a running program is using it at that moment.</p>
+          <section class="docs-section">
+            <h3>Reading the results</h3>
+            <dl class="docs-terms">
+              <dt>PQC readiness</dt><dd>The share of quantum-relevant findings that are already post-quantum. Quantum-safe algorithms such as AES-256 and SHA-256 are not counted either way.</dd>
+              <dt>Quantum-vulnerable</dt><dd>Cryptography a quantum computer could break (RSA, elliptic curve, Diffie-Hellman, DSA), and algorithms that are already weak (SHA-1, MD5, DES, 3DES, RC4).</dd>
+              <dt>PQC-ready</dt><dd>Post-quantum cryptography already present: ML-KEM, ML-DSA, SLH-DSA, and hybrid TLS key exchange such as X25519MLKEM768.</dd>
+              <dt>P1</dt><dd>Key exchange and encryption. Replace first: traffic recorded today can be decrypted later. Replacement: ML-KEM-768.</dd>
+              <dt>P2</dt><dd>Signatures and authentication. Replacement: ML-DSA-65.</dd>
+              <dt>P3</dt><dd>Legacy or unconfirmed use. SHA-1 and MD5 become SHA-384; DES, 3DES and RC4 become AES-256-GCM.</dd>
+              <dt>Findings and mentions</dt><dd>A finding is a real use, with its file and line. An algorithm named only in a comment, a message or a test name is a mention: it is listed but not counted.</dd>
+              <dt>Cryptographic assets (CBOM)</dt><dd>The findings grouped by algorithm, certificate, key, library and protocol, with how often each was seen.</dd>
+              <dt>What changed</dt><dd>New and resolved findings since the previous scan, and the change in readiness.</dd>
+            </dl>
+            <p class="docs-note">A finding shows that cryptography is present on the computer. It does not show that a running program is using it at that moment.</p>
+          </section>
 
-          <h3>Report folder</h3>
-          <p>Each scan is saved as a dated folder. <strong>Open report folder</strong> opens it.</p>
-          <table class="docs-table">
-            <tbody>
-              <tr><td>executive-summary.txt</td><td>One-page summary: totals, readiness and priorities.</td></tr>
-              <tr><td>scan-summary.txt</td><td>When and what was scanned, the totals, and what changed.</td></tr>
-              <tr><td>findings.csv, findings.json</td><td>Every finding and mention, with file, line, priority and replacement.</td></tr>
-              <tr><td>cbom.cdx.json</td><td>The CBOM in CycloneDX 1.6, signed with ML-DSA-65 and ECDSA.</td></tr>
-              <tr><td>signature-check.json</td><td>The result of checking both CBOM signatures.</td></tr>
-              <tr><td>evaluation.json</td><td>How the counts, priorities and readiness were worked out.</td></tr>
-              <tr><td>changes.json</td><td>Every new and resolved finding since the previous scan.</td></tr>
-              <tr><td>m2302-inventory.csv, .json</td><td>The inventory in the OMB M-23-02 layout. Items only your organization knows are left for you to fill in.</td></tr>
-              <tr><td>workbook-*.csv</td><td>Rows for the Light Rider CBOM workbook.</td></tr>
-              <tr><td>qsearch-run.log</td><td>What was read and what was skipped, with counts.</td></tr>
-            </tbody>
-          </table>
+          <section class="docs-section">
+            <h3>Report folder</h3>
+            <p>Each scan is saved as a dated folder. <strong>Open report folder</strong> opens it.</p>
+            <table class="docs-table">
+              <tbody>
+                <tr><td>executive-summary.txt</td><td>One-page summary: totals, readiness and priorities.</td></tr>
+                <tr><td>scan-summary.txt</td><td>When and what was scanned, the totals, and what changed.</td></tr>
+                <tr><td>findings.csv, findings.json</td><td>Every finding and mention, with file, line, priority and replacement.</td></tr>
+                <tr><td>cbom.cdx.json</td><td>The CBOM in CycloneDX 1.6, signed with ML-DSA-65 and ECDSA.</td></tr>
+                <tr><td>signature-check.json</td><td>The result of checking both CBOM signatures.</td></tr>
+                <tr><td>evaluation.json</td><td>How the counts, priorities and readiness were worked out.</td></tr>
+                <tr><td>changes.json</td><td>Every new and resolved finding since the previous scan.</td></tr>
+                <tr><td>m2302-inventory.csv, .json</td><td>The inventory in the OMB M-23-02 layout. Items only your organization knows are left for you to fill in.</td></tr>
+                <tr><td>workbook-*.csv</td><td>Rows for the Light Rider CBOM workbook.</td></tr>
+                <tr><td>qsearch-run.log</td><td>What was read and what was skipped, with counts.</td></tr>
+              </tbody>
+            </table>
+          </section>
 
-          <h3>Signing</h3>
-          <p>Each CBOM is signed twice: with ML-DSA-65 (post-quantum) and with ECDSA P-256. The signing keys are created in Windows key storage and never leave it. If any part of the file changes, the signatures no longer verify.</p>
+          <section class="docs-section">
+            <h3>Signing</h3>
+            <p>Each CBOM is signed twice: with ML-DSA-65 (post-quantum) and with ECDSA P-256. The signing keys are created in Windows key storage and never leave it. If any part of the file changes, the signatures no longer verify.</p>
+          </section>
 
-          <h3>Export</h3>
-          <p>Click <strong>Export</strong>, choose a destination, enter its details and click <strong>Send</strong>. <strong>Test</strong> checks the connection without sending. <strong>After every scan</strong> sends each new scan automatically.</p>
-          <ul>
-            <li><strong>CBOM file</strong>: saves the signed CycloneDX 1.6 file to a folder.</li>
-            <li><strong>Splunk</strong>: HTTP Event Collector.</li>
-            <li><strong>Microsoft Sentinel</strong>: Azure Monitor, in Azure or Azure Government.</li>
-            <li><strong>SonarQube</strong>: an issues file for sonar-scanner.</li>
-            <li><strong>Cloudflare R2</strong>: R2 or other S3-compatible storage.</li>
-            <li><strong>Light Rider PQC platform</strong>: the Dashboard at pqc.lightriderinc.com.</li>
-          </ul>
+          <section class="docs-section">
+            <h3>Export</h3>
+            <p>Click <strong>Export</strong>, choose a destination, enter its details and click <strong>Send</strong>. <strong>Test</strong> checks the connection without sending. <strong>After every scan</strong> sends each new scan automatically.</p>
+            <ul class="docs-list">
+              <li><strong>CBOM file</strong>: saves the signed CycloneDX 1.6 file to a folder.</li>
+              <li><strong>Splunk</strong>: HTTP Event Collector.</li>
+              <li><strong>Microsoft Sentinel</strong>: Azure Monitor, in Azure or Azure Government.</li>
+              <li><strong>SonarQube</strong>: an issues file for sonar-scanner.</li>
+              <li><strong>Cloudflare R2</strong>: R2 or other S3-compatible storage.</li>
+              <li><strong>Light Rider PQC platform</strong>: the Dashboard at pqc.lightriderinc.com.</li>
+            </ul>
+          </section>
 
-          <h3>Network discovery</h3>
-          <p>Finds the cryptography used on network connections. Only the handshake at the start of each connection is read. No traffic is decrypted and no packets are kept.</p>
-          <ul>
-            <li><strong>Listen to network traffic</strong>: reads this computer's connections for the time you choose. Windows asks for administrator approval.</li>
-            <li><strong>Read a capture file</strong>: reads a .pcap or .pcapng file.</li>
-            <li><strong>Scan a network range</strong>: connects to each address and reads its TLS or SSH handshake. Scan only networks you are authorized to scan.</li>
-          </ul>
-          <p>Enter your organization's domains and networks. Servers under them, and on private addresses, are counted. Other servers are listed as external. Run <strong>Scan now</strong> to add the results to the report.</p>
+          <section class="docs-section">
+            <h3>Network discovery</h3>
+            <p>Finds the cryptography used on network connections. Only the handshake at the start of each connection is read. No traffic is decrypted and no packets are kept.</p>
+            <ul class="docs-list">
+              <li><strong>Listen to network traffic</strong>: reads this computer's connections for the time you choose. Windows asks for administrator approval.</li>
+              <li><strong>Read a capture file</strong>: reads a .pcap or .pcapng file.</li>
+              <li><strong>Scan a network range</strong>: connects to each address and reads its TLS or SSH handshake. Scan only networks you are authorized to scan.</li>
+            </ul>
+            <p>Enter your organization's domains and networks. Servers under them, and on private addresses, are counted. Other servers are listed as external. Run <strong>Scan now</strong> to add the results to the report.</p>
+          </section>
 
-          <h3>External endpoints (TLS)</h3>
-          <p>Add a server name and click <strong>Check now</strong>. Veloce completes a TLS 1.3 handshake and reports the key exchange, how the server signs, its certificate chain, and whether it meets the chosen policy (CNSA 2.0 or NIST post-quantum). For servers with a private certificate authority, such as DoD PKI, add the CA file.</p>
+          <section class="docs-section">
+            <h3>External endpoints (TLS)</h3>
+            <p>Add a server name and click <strong>Check now</strong>. Veloce completes a TLS 1.3 handshake and reports the key exchange, how the server signs, its certificate chain, and whether it meets the chosen policy (CNSA 2.0 or NIST post-quantum). For servers with a private certificate authority, such as DoD PKI, add the CA file.</p>
+          </section>
 
-          <h3>Scan schedule</h3>
-          <p>Turn on the switch and choose how often to scan. Scans then also run while Veloce is closed. <strong>Reports kept</strong> sets how many report folders are kept; older ones are deleted.</p>
+          <section class="docs-section">
+            <h3>Scan schedule</h3>
+            <p>Turn on the switch and choose how often to scan. Scans then also run while Veloce is closed. <strong>Reports kept</strong> sets how many report folders are kept; older ones are deleted.</p>
+          </section>
         </article>
       </section>
     </main>
