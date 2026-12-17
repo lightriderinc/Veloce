@@ -306,7 +306,7 @@ function renderFolders(folders, skipped = [], auto = null) {
   folders.forEach((folder) => {
     const item = document.createElement("li");
     const path = document.createElement("span"); path.className = "folder-path"; path.textContent = folder;
-    const remove = document.createElement("button"); remove.className = "quiet-button inline"; remove.textContent = "Remove";
+    const remove = document.createElement("button"); remove.className = "quiet-button inline danger"; remove.textContent = "Remove";
     remove.addEventListener("click", () => changeFolder("remove", folder));
     item.append(path, remove);
     list.append(item);
@@ -317,7 +317,7 @@ function renderFolders(folders, skipped = [], auto = null) {
     const path = document.createElement("span"); path.className = "folder-path"; path.textContent = folder;
     const end = document.createElement("span"); end.className = "folder-end";
     const tag = document.createElement("span"); tag.className = "flow-state off"; tag.textContent = "Skipped";
-    const remove = document.createElement("button"); remove.className = "quiet-button inline"; remove.textContent = "Remove";
+    const remove = document.createElement("button"); remove.className = "quiet-button inline danger"; remove.textContent = "Remove";
     remove.addEventListener("click", () => changeFolder("remove", folder, "skip"));
     end.append(tag, remove);
     item.append(path, end);
@@ -645,7 +645,7 @@ function renderEndpoints(tls) {
       if (full.policy.reasons && full.policy.reasons.length) policy.title = full.policy.reasons.join("\n");
       end.append(policy);
     }
-    const remove = document.createElement("button"); remove.className = "quiet-button inline"; remove.textContent = "Remove";
+    const remove = document.createElement("button"); remove.className = "quiet-button inline danger"; remove.textContent = "Remove";
     remove.addEventListener("click", () => changeEndpoint("remove", e.endpoint));
     end.append(state, remove);
     item.append(name, detail, end);
