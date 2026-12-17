@@ -39,14 +39,12 @@
   color-scheme: light dark;
 
   /* Lightrider gradient palette, sampled from the brand mark ring */
-  --lr-yellow: #fff802;
-  --lr-amber: #ffdc0c;
-  --lr-orange: #fd8c27;
-  --lr-red: #f82848;
-  --lr-crimson: #a72848;
-  --lr-gradient: linear-gradient(135deg, var(--lr-yellow) 0%, var(--lr-amber) 18%, var(--lr-orange) 42%, var(--lr-red) 68%, var(--lr-crimson) 100%);
-  --lr-gradient-warm: linear-gradient(135deg, var(--lr-orange) 0%, var(--lr-red) 55%, var(--lr-crimson) 100%);
-  --lr-gradient-text: linear-gradient(120deg, var(--lr-crimson) 0%, var(--lr-red) 100%);
+  --lr-yellow: #FFCD34;
+  --lr-orange: #F26739;
+  --lr-red: #EF3B39;
+  --lr-gradient: linear-gradient(135deg, var(--lr-yellow) 0%,  var(--lr-orange) 50%, var(--lr-red) 100%);
+  --lr-gradient-warm: linear-gradient(135deg, var(--lr-orange) 0%, var(--lr-red) 100%);
+  --lr-gradient-text: linear-gradient(120deg, var(--lr-orange) 0%, var(--lr-orange) 100%);
 
   /* Light theme */
   --bg: #f5f5f7;
@@ -73,9 +71,10 @@
   --wash-a: rgba(248, 40, 72, .07);
   --wash-b: rgba(255, 220, 12, .10);
 
-  --radius-lg: 18px;
-  --radius-md: 14px;
-  --radius-sm: 10px;
+  --radius-lg: 12px;
+  --radius-md: 8px;
+  --radius-sm: 4px;
+  --radius-xs: 2px;
   --font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-title: "Science Gothic", var(--font);
   --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Cascadia Mono", monospace;
@@ -131,8 +130,8 @@ body {
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 h1, h2, h3, p { margin-top: 0; }
-h1 { margin-bottom: 0; font-family: var(--font-title); font-size: 28px; font-weight: 600; letter-spacing: -.01em; line-height: 1.2; }
-h2 { margin-bottom: 8px; font-size: 24px; font-weight: 700; letter-spacing: -.02em; line-height: 1.25; }
+h1 { margin-bottom: 0; font-family: var(--font-title); font-size: 28px; font-weight: 600; letter-spacing: -.01em; line-height: 1.2; color: var(--lr-orange); }
+h2 { margin-bottom: 8px; font-size: 24px; font-weight: 600; letter-spacing: -.02em; line-height: 1.25; }
 h3 { margin-bottom: 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
 p { margin-bottom: 8px; }
 code { font-family: var(--mono); }
@@ -193,7 +192,7 @@ nav { display: grid; gap: 4px; }
   height: 18px;
   transform: translateY(-50%);
   border-radius: 999px;
-  background: var(--lr-gradient);
+  background: var(--lr-orange);
 }
 .nav-icon { width: 22px; color: var(--muted); font-size: 19px; line-height: 1; text-align: center; }
 .nav-item.active .nav-icon { color: var(--accent); }
@@ -248,11 +247,8 @@ main { grid-column: 2; width: 100%; max-width: 1080px; margin: 0 auto; padding: 
 .hero-card p:last-child, .scan-hero p:last-child { margin-bottom: 0; }
 .hero-card h2, .scan-hero h2 {
   font-size: 30px;
-  background: var(--lr-gradient-text);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
+  -webkit-text-fill-color: #eee;
+  color: #eee;
 }
 .hero-actions, .path-row { display: flex; gap: 10px; flex: none; }
 
@@ -260,7 +256,7 @@ main { grid-column: 2; width: 100%; max-width: 1080px; margin: 0 auto; padding: 
   min-height: 40px;
   padding: 0 18px;
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: var(--radius-xs);
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -.01em;
@@ -302,7 +298,7 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 
 .status-hero { justify-content: flex-start; gap: 22px; }
 .status-hero .status-copy { flex: 1; min-width: 0; }
-.status-glyph { flex: none; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--warn-dot); color: #ffffff; font-size: 28px; font-weight: 600; line-height: 1; }
+.status-glyph { flex: none; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--warn-dot); color: #000; font-size: 28px; font-weight: 600; line-height: 1; }
 .status-glyph.good { background: var(--good-dot); }
 .status-glyph.bad { background: var(--bad-dot); }
 .list-panel { margin-top: 20px; padding-top: 10px; padding-bottom: 10px; }
@@ -337,7 +333,7 @@ pre { margin: 18px 0 0; padding: 16px 18px; border-radius: 12px; background: var
   height: 44px;
   padding: 0 14px;
   border: 1px solid var(--line-strong);
-  border-radius: 12px;
+  border-radius: var(--radius-xs);
   background: var(--surface-2);
   color: var(--ink);
   outline: none;
@@ -378,7 +374,7 @@ td:last-child { max-width: 520px; color: var(--muted); overflow-wrap: anywhere; 
   height: 40px;
   padding: 0 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 12px;
+  border-radius: var(--radius-xs);
   background: var(--surface-2);
   color: var(--ink);
   font: inherit;
@@ -452,7 +448,7 @@ td.asset-name { font-weight: 600; overflow-wrap: anywhere; }
   height: 38px;
   padding: 0 34px 0 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-xs);
   background: var(--surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%238e8e93' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 12px center;
   color: var(--ink);
   font: inherit;
@@ -507,7 +503,7 @@ td.asset-name { font-weight: 600; overflow-wrap: anywhere; }
   height: 38px;
   padding: 0 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-xs);
   background: var(--surface);
   color: var(--ink);
   font-size: 14px;
@@ -587,7 +583,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--lr-red);
 
 /* Reports kept; report hints */
 .keep-row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-.keep-row input { width: 64px; height: 34px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--ink); font: inherit; font-size: 14px; outline: none; }
+.keep-row input { width: 64px; height: 34px; padding: 0 10px; border-radius: var(--radius-xs); border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--ink); font: inherit; font-size: 14px; outline: none; }
 .keep-row input:focus { border-color: var(--lr-red); box-shadow: 0 0 0 4px var(--accent-soft); }
 .keep-row small { flex-basis: 100%; text-align: right; color: var(--muted); font-size: 12px; }
 .hint-list { margin: 20px 0 0; padding: 14px 18px; border-radius: 16px; border: 1px solid rgba(245, 158, 11, .35); background: rgba(245, 158, 11, .08); font-size: 14px; line-height: 1.5; }
@@ -606,7 +602,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--lr-red);
 .network-box h4 { margin: 0; font-size: 15px; }
 .network-box > label { display: grid; gap: 5px; color: var(--muted); font-size: 13px; font-weight: 500; }
 .network-box > label.check { display: flex; align-items: center; gap: 8px; color: var(--ink-2); }
-.network-box input:not([type="checkbox"]) { width: 100%; min-width: 0; height: 38px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); color: var(--ink); font-size: 14px; outline: none; }
+.network-box input:not([type="checkbox"]) { width: 100%; min-width: 0; height: 38px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-xs); background: var(--surface); color: var(--ink); font-size: 14px; outline: none; }
 .network-box input:focus { border-color: var(--lr-red); box-shadow: 0 0 0 4px var(--accent-soft); }
 .network-box .field-note { margin: 0; }
 /* A note sits close to the field it explains */
@@ -734,7 +730,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--lr-red);
 /* External endpoints (TLS): policy row, note, then the add-server row */
 .tls-trust { margin: 18px 0 0; }
 .tls-trust select, .tls-trust input {
-  height: 38px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px;
+  height: 38px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-xs);
   background: var(--surface-2); color: var(--ink); font: inherit; font-size: 14px; outline: none;
 }
 .tls-trust select {
